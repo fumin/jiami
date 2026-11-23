@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>VM Service</title>
+	<style>
+@media (max-width: 600px) {
+}
+
+@media (min-width: 600px) {
+}
+
+img { max-width: 100%; }
+.code-block { position: relative; }
+.code-block pre { overflow-x: auto; padding-right: 4.5em; }
+.copy-button { position: absolute; top: 0.3em; right: 0.3em; }
+.notice { padding: 0.5em 0.8em; border: 1px solid #e0b000; border-radius: 6px; background: #fff8e0; }
+.vm-list { display: flex; flex-wrap: wrap; gap: 0.5em; list-style: none; padding: 0; }
+.vm-list li { display: flex; flex-direction: column; gap: 0.2em; padding: 0.5em 0.8em; border: 1px solid #ccc; border-radius: 6px; }
+	</style>
+</head>
+<body>
+{{template "navbar" .Common.Navbar}}
+
+<form method="POST" action="{{.PathVMSetID}}" target="_blank">
+	<label>Machine ID <input type="text" name="vmid" required autocomplete="off" spellcheck="false"></label>
+	<button type="submit">Log in</button>
+</form>
+
+<section>
+	{{if ge (len .VMs) .MaxVMs}}
+	<p class="notice"><strong>All machines are in use ({{len .VMs}} / {{.MaxVMs}}).</strong>
+	Please hold off on paying for a new machine until one frees up, since new machines cannot be created right now.
+	If you have already paid, your transaction is not used up: top up with the same <code>txID</code> later.
+	Topping up an existing machine still works.</p>
+	{{end}}
+
+	<h3>Running machines ({{len .VMs}} / {{.MaxVMs}})</h3>
+	<ul class="vm-list">
+		{{range .VMs}}<li>{{.RemainingStr}} remaining</li>
+		{{end}}
+	</ul>
+</section>
+
+{{.Body}}
+
+<script>
+// Text to copy from a code block: everything before the "# Output:" comment, if any.
+function commandText(code) {
+	let lines = code.innerText.split("\n");
+	let end = lines.findIndex(l => /^#\s*Output/.test(l));
+	if (end >= 0) {
+		lines = lines.slice(0, end);
+	}
+	return lines.join("\n").trim();
+}
+
+async function copyText(text) {
+	if (navigator.clipboard && window.isSecureContext) {
+		await navigator.clipboard.writeText(text);
+		return;
+	}
+	// Fallback for non-HTTPS pages, where the Clipboard API is unavailable.
+	let ta = document.createElement("textarea");
+	ta.value = text;
+	ta.style.position = "fixed";
+	ta.style.opacity = "0";
+	document.body.appendChild(ta);
+	ta.select();
+	let ok = document.execCommand("copy");
+	ta.remove();
+	if (!ok) {
+		throw new Error("copy failed");
+	}
+}
+
+for (let pre of document.querySelectorAll("pre")) {
+	let code = pre.querySelector("code") || pre;
+	let wrapper = document.createElement("div");
+	wrapper.className = "code-block";
+	pre.replaceWith(wrapper);
+	wrapper.appendChild(pre);
+
+	let button = document.createElement("button");
+	button.type = "button";
+	button.className = "copy-button";
+	button.textContent = "Copy";
+	button.addEventListener("click", async () => {
+		try {
+			await copyText(commandText(code));
+			button.textContent = "Copied!";
+		} catch (e) {
+			button.textContent = "Failed";
+		}
+		setTimeout(() => { button.textContent = "Copy"; }, 1500);
+	});
+	wrapper.appendChild(button);
+}
+</script>
+</body>
+</html>
