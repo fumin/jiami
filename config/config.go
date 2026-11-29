@@ -44,7 +44,7 @@ func Prod() (Config, error) {
 		Root:               filepath.Join(projDir, "data"),
 		XMR:                "127.0.0.1:28088",
 		VMRam:              1024 << 20,
-		VMMaxNum:           2,
+		VMMaxNum:           4,
 		VMUsageGranularity: time.Hour,
 	}
 	cfg.DB = filepath.Join(cfg.Root, "sqlite.db")
@@ -82,6 +82,10 @@ func readSecret(fpath string) (Secret, error) {
 	var s Secret
 	if err := util.ParseEnv(&s, f); err != nil {
 		return Secret{}, errors.Wrap(err, "")
+	}
+
+	if s.Password.Reveal() == "" {
+		return Secret{}, errors.Errorf("secret not set")
 	}
 	return s, nil
 }

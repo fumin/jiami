@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log"
 	"maps"
 	"math"
 	"net/http"
@@ -94,7 +95,7 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 }
 
 func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err error) {
-	received, err := xmrReceived(s.XMR, s.XMRAddr, in.PaymentTx)
+	received, err := xmrReceived(s.XMR, s.XMRAddr, in.Method, in.PaymentTx)
 	if err != nil {
 		return out, errors.Wrap(err, "")
 	}
@@ -226,7 +227,7 @@ func VMLogin(s *Server, w http.ResponseWriter, r *http.Request) {
 			if err == sql.ErrNoRows {
 				http.Error(w, fmt.Sprintf("%q not found", id), http.StatusBadRequest)
 			} else {
-				http.Error(w, fmt.Sprintf("%+v", err), http.StatusInternalServerError)
+				http.Error(w, err.Error(), http.StatusInternalServerError)
 			}
 			return
 		}
@@ -529,6 +530,9 @@ func (v *vmService) runSandbox(id string, cfg gvisor.Config, started chan<- stru
 		var err error
 		retryMust(v.ctx, func() error {
 			box, err = gvisor.NewSandbox(v.ctx, cfg)
+			if err != nil {
+				log.Printf("NewSandbox %s: %+v", id, err)
+			}
 			return err
 		})
 		if v.ctx.Err() != nil {

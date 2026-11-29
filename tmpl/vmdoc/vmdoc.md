@@ -1,6 +1,9 @@
 # VM Service
 
 This service allows you to rent virtual machines in a no-kyc, pay-as-you-go manner.
+
+All machine data resides solely in RAM, and all traffic uses residential and mobile IP addresses.
+
 All interactions and payments with this service are conducted anonymously.
 No registration needed.
 
@@ -9,7 +12,7 @@ No registration needed.
 ### Top up to get a new `machineID`.
 
 Pay as you go, you are billed by the second, and are free to extend your rental anytime.
-For machines with 2 vCPUs and 1GB of RAM, price is 0.000015 XMR/hour ($4.5 USD/month).
+For machines with 2 vCPUs and 1GB of RAM, price is 0.000015 XMR/hour ($4.14 USD/month).
 
 Pay in [Monero](https://www.getmonero.org/) to the service wallet address `49xkmbGAq5BahXsy8mYSroYGrZZBU4pcSd8TeURJkXhx4KywwJHXBq6DCZtajUQ9fvJ9wtaJ4opZJFfRJMAmkeWZ76Up3M2`.
 
@@ -87,12 +90,22 @@ Notice in the above command that we specify your existing `machineID` `GDA7ZAcY6
 This allows you to preserve all your data and running processes on the same machine, while extending its rental time.
 In this example, paying 0.0015 XMR raised your usage limit from `360000` to `720000` seconds.
 
-### Free trials
+## FAQ
 
-We offer free trials so that you can test out this service to see if it suits your needs.
+### Do you support [Tor](https://www.torproject.org/)?
+
+Yes, all services and APIs can be accessed through our Tor address:
+
+<http://fnhgjn2uta55vmpgsvquatn6daar7ppjke6viqoerbff5ifibgd6o4qd.onion>
+
+This means you can access your machine and run any bash script straight from Tor Browser!
+
+### Are there free trials?
+
+Yes, we offer free trials so that you can test out this service to see if it suits your needs.
 Please contact us through the channels below.
 
-### Technical details
+### How secure is this service?
 
 Your machine's security and privacy are upheld by the latest technology and the industry's highest standards.
 It is isolated by [gVisor](https://gvisor.dev/) which powers Google Cloud Platform, and is run under its own unique user, process, and network Linux [namespace](https://en.wikipedia.org/wiki/Linux_namespaces).

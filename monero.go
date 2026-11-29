@@ -1,11 +1,21 @@
 package jiami
 
 import (
+	"strings"
+
+	"github.com/fumin/jiami/api"
 	"github.com/fumin/jiami/util/monero"
 	"github.com/pkg/errors"
 )
 
-func xmrReceived(w *monero.Wallet, addr, txid string) (monero.Piconero, error) {
+func xmrReceived(w *monero.Wallet, addr string, method api.PaymentMethod, txid string) (monero.Piconero, error) {
+	if method != api.MethodXMR {
+		return -1, errors.Errorf("unsupported payment method %q, want %q", method, api.MethodXMR)
+	}
+	if txid != strings.ToLower(txid) {
+		return -1, errors.Errorf("transaction ID %q is not all lowercase", txid)
+	}
+
 	out, err := w.GetTransferByTxid(monero.GetTransferByTxidIn{Txid: txid})
 	if err != nil {
 		return -1, errors.Wrap(err, "")
