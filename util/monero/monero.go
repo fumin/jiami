@@ -1,7 +1,7 @@
 package monero
 
 import (
-	"github.com/fumin/httproxy/util/jsonrpc"
+	"github.com/fumin/jiami/util/jsonrpc"
 )
 
 type Piconero int

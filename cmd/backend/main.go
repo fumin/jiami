@@ -17,9 +17,9 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy/config"
-	"github.com/fumin/httproxy/config/backendconfig"
-	"github.com/fumin/httproxy/util/monero"
+	"github.com/fumin/jiami/config"
+	"github.com/fumin/jiami/config/backendconfig"
+	"github.com/fumin/jiami/util/monero"
 )
 
 func mainWithErr() error {

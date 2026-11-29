@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"bufio"
@@ -17,11 +17,11 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy/api"
-	"github.com/fumin/httproxy/config"
-	"github.com/fumin/httproxy/config/backendconfig"
-	"github.com/fumin/httproxy/util"
-	"github.com/fumin/httproxy/util/monero"
+	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/config"
+	"github.com/fumin/jiami/config/backendconfig"
+	"github.com/fumin/jiami/util"
+	"github.com/fumin/jiami/util/monero"
 )
 
 func TestProxyTopup(t *testing.T) {

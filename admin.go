@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/fumin/httproxy/util"
-	"github.com/fumin/httproxy/util/jsonrpc"
+	"github.com/fumin/jiami/util"
+	"github.com/fumin/jiami/util/jsonrpc"
 	"github.com/pkg/errors"
 )
 

@@ -15,9 +15,9 @@ import (
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/fumin/httproxy/util"
-	"github.com/fumin/httproxy/util/nsjail/dockerseccomp"
-	"github.com/fumin/httproxy/util/nsjail/nsjailpb"
+	"github.com/fumin/jiami/util"
+	"github.com/fumin/jiami/util/nsjail/dockerseccomp"
+	"github.com/fumin/jiami/util/nsjail/nsjailpb"
 )
 
 func Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {

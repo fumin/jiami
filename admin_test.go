@@ -1,11 +1,11 @@
-package httproxy
+package jiami
 
 import (
 	"fmt"
 	"net/http"
 	"testing"
 
-	"github.com/fumin/httproxy/util/jsonrpc"
+	"github.com/fumin/jiami/util/jsonrpc"
 )
 
 func TestDealVoucher(t *testing.T) {

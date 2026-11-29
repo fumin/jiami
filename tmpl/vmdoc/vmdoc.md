@@ -26,7 +26,7 @@ In this example, `fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf
 #### Top up using `txID`, and get a `machineID`.
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":0,"Running":true}}
 ```
@@ -52,10 +52,10 @@ Upon logging in, you will see your familiar Linux bash shell. : )
 ### Logging in to your machine programmatically
 
 Here we assume you have topped up and your machine ID is `GDA7ZAcY6F7Z`.
-After installing [Go](https://go.dev/) and cloning this project's [repo](https://github.com/fumin/httproxy), running the below command would log you in to your machine from your terminal:
+After installing [Go](https://go.dev/) and cloning this project's [repo](https://github.com/fumin/jiami), running the below command would log you in to your machine from your terminal:
 
 ```
-go run cmd/vmclient/main.go -url="https://httproxy.taila34f84.ts.net/VMLogin" -id="GDA7ZAcY6F7Z"
+go run cmd/vmclient/main.go -url="https://jiami.taila34f84.ts.net/VMLogin" -id="GDA7ZAcY6F7Z"
 ```
 
 ### Querying your current usage
@@ -63,7 +63,7 @@ go run cmd/vmclient/main.go -url="https://httproxy.taila34f84.ts.net/VMLogin" -i
 Assuming your `machineID` is `GDA7ZAcY6F7Z`, run the below command:
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMInfo","params":{"ID":"GDA7ZAcY6F7Z"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMInfo","params":{"ID":"GDA7ZAcY6F7Z"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":359000,"Running":true}}
 ```
@@ -77,7 +77,7 @@ Make sure to top up before your usage reaches your limit: once it does, your mac
 Assuming your `machineID` is `GDA7ZAcY6F7Z`, run the below command:
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","ID":"GDA7ZAcY6F7Z"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","ID":"GDA7ZAcY6F7Z"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":720000,"Usage":359000,"Running":true}}
 ```
@@ -86,6 +86,11 @@ Here `your_new_txID` is the transaction ID of a new payment made as described in
 Notice in the above command that we specify your existing `machineID` `GDA7ZAcY6F7Z` in the top up call, so the newly paid quota is added to your existing machine instead of creating a new one.
 This allows you to preserve all your data and running processes on the same machine, while extending its rental time.
 In this example, paying 0.0015 XMR raised your usage limit from `360000` to `720000` seconds.
+
+### Free trials
+
+We offer free trials so that you can test out this service to see if it suits your needs.
+Please contact us through the channels below.
 
 ### Technical details
 
@@ -96,7 +101,7 @@ All data resides solely in RAM, which means data is immediately and irreversibly
 Connections to your machine use open [standards](https://kubernetes.io/blog/2024/05/01/cri-streaming-explained/#how-does-the-streaming-actually-work), in particular the `v4` and `v5.channel.k8s.io` protocols from [Kubernetes](https://kubernetes.io/).
 Using open standards helps secure your connections, and makes it easy for you to automate your machine usage by leveraging existing tools.
 
-The infrastructure hosting your machine is [open source](https://github.com/fumin/httproxy), and security audits are welcome.
+The infrastructure hosting your machine is [open source](https://github.com/fumin/jiami), and security audits are welcome.
 
 ## Contact
 

@@ -1,4 +1,4 @@
-module github.com/fumin/httproxy
+module github.com/fumin/jiami
 
 go 1.27.3
 

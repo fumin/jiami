@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/fumin/httproxy/util/jsonrpc"
+	"github.com/fumin/jiami/util/jsonrpc"
 )
 
 const (

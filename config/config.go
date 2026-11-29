@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/fumin/httproxy/util"
+	"github.com/fumin/jiami/util"
 	"github.com/pkg/errors"
 )
 
@@ -32,7 +32,7 @@ func Prod() (Config, error) {
 	if err != nil {
 		return Config{}, errors.Wrap(err, "")
 	}
-	projDir := filepath.Join(home, "var/httproxy")
+	projDir := filepath.Join(home, "var/jiami")
 
 	secret, err := readSecret(filepath.Join(projDir, "secret"))
 	if err != nil {

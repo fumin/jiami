@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"bytes"
@@ -12,12 +12,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/fumin/httproxy/api"
-	"github.com/fumin/httproxy/auth"
-	"github.com/fumin/httproxy/config"
-	"github.com/fumin/httproxy/util/gvisor"
-	"github.com/fumin/httproxy/util/jsonrpc"
-	"github.com/fumin/httproxy/util/monero"
+	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/auth"
+	"github.com/fumin/jiami/config"
+	"github.com/fumin/jiami/util/gvisor"
+	"github.com/fumin/jiami/util/jsonrpc"
+	"github.com/fumin/jiami/util/monero"
 	"github.com/pkg/errors"
 	"github.com/tailscale/sqlite"
 	"github.com/yuin/goldmark"

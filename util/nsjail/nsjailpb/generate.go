@@ -4,4 +4,4 @@
 // To regenerate config.pb.go, install protoc and protoc-gen-go, then run go generate.
 package nsjailpb
 
-//go:generate protoc --go_out=. --go_opt=paths=source_relative --go_opt=Mconfig.proto=github.com/fumin/httproxy/util/nsjail/nsjailpb config.proto
+//go:generate protoc --go_out=. --go_opt=paths=source_relative --go_opt=Mconfig.proto=github.com/fumin/jiami/util/nsjail/nsjailpb config.proto

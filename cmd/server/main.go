@@ -12,8 +12,8 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy"
-	"github.com/fumin/httproxy/config"
+	"github.com/fumin/jiami"
+	"github.com/fumin/jiami/config"
 )
 
 var (
@@ -36,7 +36,7 @@ func mainWithErr() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s, err := httproxy.NewServer(ctx, cfg)
+	s, err := jiami.NewServer(ctx, cfg)
 	if err != nil {
 		return errors.Wrap(err, "")
 	}

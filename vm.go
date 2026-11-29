@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"cmp"
@@ -24,12 +24,12 @@ import (
 	"github.com/pkg/errors"
 	"k8s.io/apimachinery/pkg/util/wait"
 
-	"github.com/fumin/httproxy/api"
-	"github.com/fumin/httproxy/auth"
-	"github.com/fumin/httproxy/util"
-	"github.com/fumin/httproxy/util/gvisor"
-	"github.com/fumin/httproxy/util/monero"
-	"github.com/fumin/httproxy/util/pseudoterminal"
+	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/auth"
+	"github.com/fumin/jiami/util"
+	"github.com/fumin/jiami/util/gvisor"
+	"github.com/fumin/jiami/util/monero"
+	"github.com/fumin/jiami/util/pseudoterminal"
 )
 
 const (

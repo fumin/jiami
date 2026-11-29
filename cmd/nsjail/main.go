@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/fumin/httproxy/util/nsjail"
+	"github.com/fumin/jiami/util/nsjail"
 )
 
 func mainWithErr() error {

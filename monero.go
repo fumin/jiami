@@ -1,7 +1,7 @@
-package httproxy
+package jiami
 
 import (
-	"github.com/fumin/httproxy/util/monero"
+	"github.com/fumin/jiami/util/monero"
 	"github.com/pkg/errors"
 )
 

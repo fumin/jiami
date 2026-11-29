@@ -11,7 +11,7 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy/util"
+	"github.com/fumin/jiami/util"
 )
 
 // poststartListener learns runsc's PID from runsc's poststart hook, which

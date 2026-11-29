@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"bytes"
@@ -14,9 +14,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy/api"
-	"github.com/fumin/httproxy/util"
-	"github.com/fumin/httproxy/util/monero"
+	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/util"
+	"github.com/fumin/jiami/util/monero"
 )
 
 func TestVMTopup(t *testing.T) {

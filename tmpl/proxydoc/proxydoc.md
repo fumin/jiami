@@ -25,7 +25,7 @@ In this example, `fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf
 #### Top up using `txID`, and get a `sessionID`.
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000000,"Usage":0}}
 ```
@@ -44,9 +44,9 @@ Here we use [Foxyproxy](https://github.com/foxyproxy/browser-extension) on Firef
 
 As shown in the screenshot below, enter the following information:
 
-* Title: pick any name you like, we use `httproxy` in this example
+* Title: pick any name you like, we use `jiami` in this example
 * Type: `HTTPS`, this is very important, do *not* leave it as HTTP (without the trailing S)
-* Hostname: `httproxy.taila34f84.ts.net`
+* Hostname: `jiami.taila34f84.ts.net`
 * Port: `443`
 * Username: your `sessionID` in the above step
 * Password: leave it blank or put in anything you want, it does not matter
@@ -73,7 +73,7 @@ Moreover, the target website you want to visit is `https://example.com`.
 The below command will fetch the target website through the proxy:
 
 ```
-curl -x https://DLUK4hzyeuW4:@httproxy.taila34f84.ts.net:443 https://example.com
+curl -x https://DLUK4hzyeuW4:@jiami.taila34f84.ts.net:443 https://example.com
 ```
 
 ### Querying your current usage
@@ -81,7 +81,7 @@ curl -x https://DLUK4hzyeuW4:@httproxy.taila34f84.ts.net:443 https://example.com
 Assuming your session ID is `DLUK4hzyeuW4`, run the below command:
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyUsage","params":{"SessionID":"DLUK4hzyeuW4"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyUsage","params":{"SessionID":"DLUK4hzyeuW4"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000,"Usage":999999}}
 ```
@@ -94,7 +94,7 @@ You are close to your limit, so it is recommended you top up your current sessio
 Assuming your session ID is `DLUK4hzyeuW4`, run the below command:
 
 ```
-curl https://httproxy.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","SessionID":"DLUK4hzyeuW4"}}'
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","SessionID":"DLUK4hzyeuW4"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1001000000,"Usage":999999}}
 ```
@@ -105,6 +105,11 @@ This frees you from the hassle of constantly changing your proxy configuration w
 In this example, paying 0.01 XMR raised your usage limit from `1000000` to `1001000000` bytes.
 
 When your usage exceeds your usage limit, the proxy responds with `407 Proxy Authentication Required` and the message `payment required, usage ... exceeds limit ... bytes, please top up`.
+
+### Free trials
+
+We offer free trials so that you can test out this service to see if it suits your needs.
+Please contact us through the channels below.
 
 ## Contact
 

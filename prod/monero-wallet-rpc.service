@@ -8,7 +8,7 @@
 # PASSWORD_FILE
 
 [Unit]
-Description=Monero wallet RPC for httproxy
+Description=Monero wallet RPC for jiami
 
 [Service]
 # host:port of the Monero node.
@@ -21,7 +21,7 @@ ExecStart=monero-wallet-rpc \
     --daemon-address ${NODE} \
     --wallet-file WALLET_FILE \
     --password-file PASSWORD_FILE \
-    --log-file %h/var/httproxy/rpc.log \
+    --log-file %h/var/jiami/rpc.log \
     --rpc-bind-ip 127.0.0.1 --rpc-bind-port 28088 \
     --non-interactive
 Restart=on-failure

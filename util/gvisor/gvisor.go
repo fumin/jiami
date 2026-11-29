@@ -33,7 +33,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/pkg/errors"
 
-	"github.com/fumin/httproxy/util"
+	"github.com/fumin/jiami/util"
 )
 
 const (

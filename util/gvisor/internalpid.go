@@ -7,7 +7,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/fumin/httproxy/util"
+	"github.com/fumin/jiami/util"
 	"github.com/pkg/errors"
 )
 

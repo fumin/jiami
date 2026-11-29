@@ -1,6 +1,3 @@
-// Command vmclient opens a login shell in a VM, using the Kubernetes
-// client-go implementation of the WebSocket remote command protocol,
-// served by httproxy's /VMLogin.
 package main
 
 import (

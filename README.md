@@ -12,9 +12,9 @@ then run:
 
 ```
 go build ./cmd/server
-mv server $GOPATH/bin/httproxy
-systemctl --user restart httproxy
-systemctl --user status httproxy --no-pager -l
+mv server $GOPATH/bin/jiami
+systemctl --user restart jiami
+systemctl --user status jiami --no-pager -l
 ```
 
 To backup the database, run `sqlite3 sqlite.db "VACUUM INTO 'backup_$(date +%Y%m%d_%H%M%S).db'"`

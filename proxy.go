@@ -1,4 +1,4 @@
-package httproxy
+package jiami
 
 import (
 	"context"
@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fumin/httproxy/api"
-	"github.com/fumin/httproxy/util"
+	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/util"
 	"github.com/pkg/errors"
 )
 
