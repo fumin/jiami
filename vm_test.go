@@ -39,6 +39,16 @@ func TestVMTopup(t *testing.T) {
 		t.Errorf("%+v", topupOut0)
 	}
 	id := topupOut0.ID
+	// The same payment cannot be redeemed again, whatever its spelling.
+	for _, in := range []api.VMTopupIn{
+		{Method: api.MethodXMR, PaymentTx: txid0, ID: id},
+		{Method: "xmr1", PaymentTx: txid0, ID: id},
+		{Method: api.MethodXMR, PaymentTx: strings.ToUpper(txid0), ID: id},
+	} {
+		if out, err := b.c.VMTopup(in); err == nil {
+			t.Errorf("replay %+v succeeded %+v", in, out)
+		}
+	}
 	vm0, err := b.c.VMInfo(api.VMInfoIn{ID: id})
 	if err != nil {
 		t.Fatalf("%+v", err)

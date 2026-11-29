@@ -8,6 +8,7 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/fumin/jiami/util/gvisor"
 	"github.com/fumin/jiami/util/jsonrpc"
 	"github.com/fumin/jiami/util/monero"
+	"github.com/fumin/jiami/util/publicdialer"
 	"github.com/pkg/errors"
 	"github.com/tailscale/sqlite"
 	"github.com/yuin/goldmark"
@@ -72,9 +74,10 @@ type Server struct {
 	XMR     *monero.Wallet
 	XMRAddr string
 
-	auth      *auth.Authorizer
-	vouchers  *voucherDealer
-	vmService *vmService
+	auth        *auth.Authorizer
+	vmService   *vmService
+	proxyDialer net.Dialer
+	vouchers    *voucherDealer
 
 	ServeMux *http.ServeMux
 	Server   http.Server
@@ -107,6 +110,7 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 	// Miscellaneous.
 	s.auth = auth.NewAuthorizer()
 	s.vouchers = newVoucherDealer()
+	s.proxyDialer = publicdialer.NewPublicDialer()
 	vmCfg := gvisor.DefaultConfig(s.C.VMRoot)
 	vmCfg.MemoryMax = s.C.VMRam
 	s.vmService, err = newVMService(ctx, s.DB, s.C.VMMaxNum, vmCfg, s.C.VMUsageGranularity)
@@ -168,7 +172,7 @@ func m[Params, Result any](s *Server, method func(ctx context.Context, s *Server
 	m := func(ctx context.Context, params any) (any, error) {
 		result, err := method(ctx, s, params.(Params))
 		if err != nil {
-			return nil, errors.Errorf("%+v", err)
+			return nil, errors.Wrap(err, "")
 		}
 		return result, nil
 	}

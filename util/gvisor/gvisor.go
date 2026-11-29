@@ -56,17 +56,20 @@ const (
 	innerNsFd = 4
 
 	// Binaries used.
-	pastaBin   = "pasta"
-	runscBin   = "runsc"
-	ipBin      = "/usr/bin/ip"
-	unshareBin = "/usr/bin/unshare"
-	nsenterBin = "/usr/bin/nsenter"
-	ncBin      = "/usr/bin/nc"
-	sleepBin   = "/usr/bin/sleep"
-	setprivBin = "/usr/bin/setpriv"
-	mountBin   = "/usr/bin/mount"
-	shBin      = "/bin/sh"
-	envBin     = "/usr/bin/env"
+	pastaBin    = "pasta"
+	slirpBin    = "slirp4netns"
+	runscBin    = "runsc"
+	ipBin       = "/usr/bin/ip"
+	unshareBin  = "/usr/bin/unshare"
+	nsenterBin  = "/usr/bin/nsenter"
+	ncBin       = "/usr/bin/nc"
+	sleepBin    = "/usr/bin/sleep"
+	readlinkBin = "/usr/bin/readlink"
+	setprivBin  = "/usr/bin/setpriv"
+	mountBin    = "/usr/bin/mount"
+	tcBin       = "/usr/sbin/tc"
+	shBin       = "/bin/sh"
+	envBin      = "/usr/bin/env"
 )
 
 // Config configures a sandbox.
@@ -84,6 +87,8 @@ type Config struct {
 	MemoryMax uint64
 	// TasksMax is the maximum number of threads.
 	TasksMax int
+	// NetRate is the maximum network speed in bits per second.
+	NetRate int
 
 	// User is the user of processes run by Sandbox.Exec.
 	User specs.User
@@ -107,12 +112,13 @@ func DefaultConfig(root string) Config {
 			{Destination: "/home/" + username, Type: "tmpfs", Source: "tmpfs", Options: []string{"mode=0750", "uid=1000", "gid=1000"}},
 			{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"mode=1777"}},
 		},
-		// Local area networks.
-		Blocked: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"},
+		// Local area networks, plus IPv6 ranges that can lead to them.
+		Blocked: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "192.0.0.0/24", "fc00::/7", "fe80::/10", "::ffff:0:0/96", "64:ff9b:1::/48"},
 
 		MemoryMax: 64 << 20,
 		CPUQuota:  200,
 		TasksMax:  256,
+		NetRate:   256_000,
 
 		User: specs.User{UID: 1000, GID: 1000},
 		Cwd:  "/home/" + username,
@@ -150,7 +156,7 @@ func run(ctx context.Context, cfg Config, started func(id, state string, runscPi
 	if err != nil {
 		return errors.Wrap(err, "")
 	}
-	pastaArgs, err := makePastaArgs(cfg.Blocked, runscArgs)
+	pastaArgs, err := makePastaArgs(cfg.Blocked, cfg.NetRate, runscArgs)
 	if err != nil {
 		return errors.Wrap(err, "")
 	}
@@ -252,6 +258,23 @@ func systemdCleanup(unit string) (string, error) {
 	return result, nil
 }
 
+// makePidnsArgs returns a command that runs whatever follows as PID 1.
+// This is achieved by creating a new PID namespace.
+// When a PID 1 process of a namespace dies, the kernel kills all process of that namespace.
+func makePidnsArgs() []string {
+	return []string{
+		unshareBin,
+		// Creating a PID namespace without root requires a user namespace.
+		"--user", "--map-current-user",
+		// Create a PID namespace.
+		"--pid",
+		// Ensure child process is killed when unshare dies.
+		"--kill-child",
+		// Mount /proc as some processes need this, such as https://passt.top/
+		"--mount-proc",
+		"--"}
+}
+
 // makeRootMountArgs returns a command that mounts root read-only at rootMount,
 // in a new mount namespace, then runs cmd without capabilities.
 // This ensures root is always read-only.
@@ -275,25 +298,77 @@ func makeRootMountArgs(root, rootMount string, cmd []string) []string {
 		shBin, "-c", script}
 }
 
-// makePidnsArgs returns a command that runs whatever follows as PID 1.
-// This is achieved by creating a new PID namespace.
-// When a PID 1 process of a namespace dies, the kernel kills all process of that namespace.
-func makePidnsArgs() []string {
-	return []string{
-		unshareBin,
-		// Creating a PID namespace without root requires a user namespace.
-		"--user", "--map-current-user",
-		// Create a PID namespace.
-		"--pid",
-		// Ensure child process is killed when unshare dies.
-		"--kill-child",
-		// Mount /proc as some processes need this, such as https://passt.top/
-		"--mount-proc",
-		"--"}
+// makeTrafficControlArgs sets up network traffic control.
+// This is just a standby workaround, in case there're pasta issues like:
+// https://bugs.passt.top/show_bug.cgi?id=229
+func makeTrafficControlArgs(netRate int, cmd []string) []string {
+	if netRate <= 0 {
+		return cmd
+	}
+	const (
+		tap = "tap0" // created by slirp4netns
+		// ifb receives tap's ingress, so that downloads can be shaped
+		ifb = "ifb0"
+	)
+
+	// Wait for slirp4netns to configure tap.
+	inner := []string{
+		"set -eu",
+		"i=0",
+		fmt.Sprintf(`until [ -n "$(%s -4 -o addr show dev %s 2>/dev/null)" ]; do`, ipBin, tap),
+		`	i=$((i+1)); if [ $i -gt 200 ]; then echo "` + tap + ` not configured" >&2; exit 1; fi; sleep 0.05`,
+		"done",
+	}
+	// Shape upload traffic, which leaves through tap's egress.
+	inner = append(inner, qdiscCmds(tap, netRate)...)
+	// Redirect tap's ingress to ifb, so that downloads can be shaped.
+	inner = append(inner,
+		fmt.Sprintf("%s link add %s type ifb", ipBin, ifb),
+		fmt.Sprintf("%s link set %s up", ipBin, ifb),
+		fmt.Sprintf("%s qdisc add dev %s handle ffff: ingress", tcBin, tap),
+		fmt.Sprintf("%s filter add dev %s parent ffff: matchall action mirred egress redirect dev %s", tcBin, tap, ifb),
+	)
+	inner = append(inner, qdiscCmds(ifb, netRate)...)
+	// Run subsequent commands after traffic control has been set up.
+	quoted := make([]string, len(cmd))
+	for i, arg := range cmd {
+		quoted[i] = shellQuote(arg)
+	}
+	inner = append(inner,
+		"exec "+setprivBin+" --inh-caps=-all --ambient-caps=-all -- "+strings.Join(quoted, " "),
+	)
+
+	outer := []string{
+		"set -eu",
+		// The namespace runs the inner script, and keeps its PID, as unshare does not fork.
+		unshareBin + " --user --map-current-user --keep-caps --net -- " + shBin + " -c " + shellQuote(strings.Join(inner, "\n")) + " &",
+		"ns=$!",
+		// Wait for unshare to create the namespace, as slirp4netns would otherwise join ours, and fail.
+		"i=0",
+		`until [ "$(` + readlinkBin + ` /proc/$ns/ns/net)" != "$(` + readlinkBin + ` /proc/self/ns/net)" ]; do`,
+		`	i=$((i+1)); if [ $i -gt 1000 ]; then echo "network namespace not created" >&2; exit 1; fi; sleep 0.01`,
+		"done",
+		slirpBin + " --configure --enable-ipv6 --disable-host-loopback --enable-seccomp $ns " + tap + " >/dev/null &",
+		"slirp=$!",
+		"status=0",
+		"wait $ns || status=$?",
+		"kill $slirp",
+		"exit $status",
+	}
+	return []string{shBin, "-c", strings.Join(outer, "\n")}
 }
 
-func makePastaArgs(blocked, runcmd []string) ([]string, error) {
-	script, err := pastaScript(blocked, runcmd)
+// qdiscCmds limits egress traffic from dev to rate in bits per second.
+func qdiscCmds(dev string, rate int) []string {
+	return []string{
+		fmt.Sprintf("%s qdisc add dev %s root handle 1: htb default 1", tcBin, dev),
+		fmt.Sprintf("%s class add dev %s parent 1: classid 1:1 htb rate %dbit", tcBin, dev, rate),
+		fmt.Sprintf("%s qdisc add dev %s parent 1:1 sfq perturb 10", tcBin, dev),
+	}
+}
+
+func makePastaArgs(blocked []string, netRate int, runcmd []string) ([]string, error) {
+	script, err := pastaScript(blocked, netRate, runcmd)
 	if err != nil {
 		return nil, errors.Wrap(err, "")
 	}
@@ -317,7 +392,7 @@ func makePastaArgs(blocked, runcmd []string) ([]string, error) {
 	return pastaArgs, nil
 }
 
-func pastaScript(blocked, cmd []string) (string, error) {
+func pastaScript(blocked []string, netRate int, cmd []string) (string, error) {
 	lines := []string{
 		"set -eu",
 		ipBin + " -4 route flush table main",
@@ -361,6 +436,14 @@ func pastaScript(blocked, cmd []string) (string, error) {
 		fmt.Sprintf(ipBin+" -6 rule add pref 100 iif %s from %s/128 lookup main", vethOut, vethInAddr6),
 		fmt.Sprintf(ipBin+" -6 rule add pref 101 iif %s prohibit", vethOut),
 	}...)
+
+	// Limit network speed.
+	if netRate > 0 {
+		// Uploads, vethOut ingress, nsIfname egress.
+		lines = append(lines, qdiscCmds(nsIfname, netRate)...)
+		// Downloads, nsIfname ingress, vethOut egress.
+		lines = append(lines, qdiscCmds(vethOut, netRate)...)
+	}
 
 	// Run the inner script in a new network namespace, with pasta's
 	// namespace opened as file descriptor pastaNsFd.

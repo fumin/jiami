@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 )
 
 func ProxyTopup(ctx context.Context, s *Server, in api.ProxyTopupIn) (out Session, err error) {
-	received, err := xmrReceived(s.XMR, s.XMRAddr, in.PaymentTx)
+	received, err := xmrReceived(s.XMR, s.XMRAddr, in.Method, in.PaymentTx)
 	if err != nil {
 		return out, errors.Wrap(err, "")
 	}
@@ -69,36 +70,46 @@ func ProxyUsage(ctx context.Context, s *Server, in api.ProxyUsageIn) (out Sessio
 }
 
 func ProxyHTTP(s *Server, w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := getProxySession(s, w, r)
-	if !ok {
+	ss, err := getProxySession(s, w, r)
+	if err != nil {
 		return
 	}
 
 	noProxyTransport := http.DefaultTransport.(*http.Transport).Clone()
 	noProxyTransport.Proxy = nil
+	noProxyTransport.DialContext = s.proxyDialer.DialContext
 	rp := &httputil.ReverseProxy{
 		Rewrite:   func(pr *httputil.ProxyRequest) {},
 		Transport: noProxyTransport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			http.Error(w, fmt.Sprintf("%+v", err), http.StatusBadGateway)
+			http.Error(w, err.Error(), http.StatusBadGateway)
 		},
 	}
 
-	body := &countReader{r: r.Body}
-	r.Body = body
-	cw := &countWriter{w: w}
-	rp.ServeHTTP(cw, r)
+	// Guard against stalling upstreams.
+	ctx, cancel := context.WithTimeout(r.Context(), s.Server.WriteTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 
-	addUsage(r.Context(), s, sessionID, body.n.Load()+cw.n.Load())
+	n := new(atomic.Int64)
+	// Ensure usage is recorded, even if rp.ServeHTTP panics.
+	// rp.ServeHTTP panics with http.ErrAbortHandler when its reads and
+	// writes fail, such as when usage limit is reached.
+	defer func() { addUsage(s, ss.ID, n.Load()) }()
+
+	limit := ss.UsageLimit - ss.Usage
+	r.Body = &countReader{r: r.Body, n: n, limit: limit}
+	cw := &countWriter{w: w, n: n, limit: limit}
+	rp.ServeHTTP(cw, r)
 }
 
 func Proxy(s *Server, w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := getProxySession(s, w, r)
-	if !ok {
+	ss, err := getProxySession(s, w, r)
+	if err != nil {
 		return
 	}
 
-	target, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(r.Context(), "tcp", r.Host)
+	target, err := s.proxyDialer.DialContext(r.Context(), "tcp", r.Host)
 	if err != nil {
 		http.Error(w, "cannot reach "+r.Host, http.StatusBadGateway)
 		return
@@ -112,7 +123,7 @@ func Proxy(s *Server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Time{}); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(idleTimeout)); err != nil {
 		return
 	}
 	// Notify client we are ready.
@@ -123,24 +134,38 @@ func Proxy(s *Server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type copyOut struct {
-		n   int64
-		err error
-	}
-	c := make(chan copyOut)
-	go func() { n, err := io.Copy(target, client); c <- copyOut{n: n, err: err} }()
-	go func() { n, err := io.Copy(client, target); c <- copyOut{n: n, err: err} }()
-	co0 := <-c
+	limit := ss.UsageLimit - ss.Usage
+	n := new(atomic.Int64)
+	connClose := new(bool)
+	connMutex := new(sync.Mutex)
+	c := make(chan error)
+	go func() {
+		cr := &countReader{
+			r: io.NopCloser(client),
+			n: n, limit: limit,
+			conn: conn, connClose: connClose, connMutex: connMutex,
+		}
+		_, err := io.Copy(target, cr)
+		c <- err
+	}()
+	go func() {
+		cr := &countReader{
+			r: target,
+			n: n, limit: limit,
+			conn: conn, connClose: connClose, connMutex: connMutex,
+		}
+		_, err := io.Copy(client, cr)
+		c <- err
+	}()
+	<-c
 	target.Close()
+	connMutex.Lock()
+	*connClose = true
 	conn.SetDeadline(time.Now())
-	co1 := <-c
+	connMutex.Unlock()
+	<-c
 
-	var usage int64
-	usage += co0.n
-	usage += co1.n
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	addUsage(ctx, s, sessionID, usage)
+	addUsage(s, ss.ID, n.Load())
 }
 
 //go:embed tmpl/proxydoc/proxydoc.html
@@ -162,14 +187,15 @@ func ProxyDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 	proxyDocTmpl.Execute(w, page)
 }
 
-func getProxySession(s *Server, w http.ResponseWriter, r *http.Request) (string, bool) {
+func getProxySession(s *Server, w http.ResponseWriter, r *http.Request) (Session, error) {
 	// Read request for session ID.
 	ar := &http.Request{Header: http.Header{"Authorization": r.Header.Values("Proxy-Authorization")}}
 	sessionID, _, _ := ar.BasicAuth()
 	if sessionID == "" {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="please_enter_your_sessionID_as_username_and_leave_password_blank"`)
-		http.Error(w, "proxy authentication required, please provide the session ID as the username", http.StatusProxyAuthRequired)
-		return "", false
+		const msg = "proxy authentication required, please provide the session ID as the username"
+		http.Error(w, msg, http.StatusProxyAuthRequired)
+		return Session{}, errors.New(msg)
 	}
 
 	// Get session by ID from database.
@@ -185,19 +211,25 @@ func getProxySession(s *Server, w http.ResponseWriter, r *http.Request) (string,
 	if err != nil {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="payment_required"`)
 		http.Error(w, "payment required", http.StatusProxyAuthRequired)
-		return "", false
+		return Session{}, errors.Wrap(err, "")
 	}
 
 	// Check usage limits.
-	if ss.Usage > ss.UsageLimit {
+	// A session with no bytes left cannot do anything useful, so reject it
+	// here rather than open a connection that is cut off immediately.
+	if ss.Usage >= ss.UsageLimit {
 		w.Header().Set("Proxy-Authenticate", `Basic realm="payment_required_usage_exceeds_limit_please_top_up"`)
-		http.Error(w, fmt.Sprintf("payment required, usage %d exceeds limit %d bytes, please top up", ss.Usage, ss.UsageLimit), http.StatusProxyAuthRequired)
-		return "", false
+		msg := fmt.Sprintf("payment required, usage %d exceeds limit %d bytes, please top up", ss.Usage, ss.UsageLimit)
+		http.Error(w, msg, http.StatusProxyAuthRequired)
+		return Session{}, errors.New(msg)
 	}
-	return sessionID, true
+	return ss, nil
 }
 
-func addUsage(ctx context.Context, s *Server, sessionID string, usage int64) error {
+func addUsage(s *Server, sessionID string, usage int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
 	var err error
 	if strings.HasPrefix(sessionID, voucherPrefix) {
 		s.vouchers.use(sessionID, usage)
@@ -210,22 +242,51 @@ func addUsage(ctx context.Context, s *Server, sessionID string, usage int64) err
 	return nil
 }
 
+// idleTimeout is a var rather than a const, so that tests can shorten it.
+var idleTimeout = 90 * time.Second
+
+var errUsageLimitReached = errors.New("usage limit reached, please top up")
+
 type countReader struct {
-	r io.ReadCloser
-	n atomic.Int64
+	r     io.ReadCloser
+	n     *atomic.Int64
+	limit int64
+
+	conn      net.Conn
+	connClose *bool
+	connMutex *sync.Mutex
 }
 
 func (c *countReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
+	rem := c.limit - c.n.Load()
+	if rem <= 0 {
+		return 0, errUsageLimitReached
+	}
+	buf := p[:min(rem, int64(len(p)))]
+
+	n, err := c.r.Read(buf)
 	c.n.Add(int64(n))
+
+	if n > 0 && c.conn != nil {
+		c.connMutex.Lock()
+		if !*c.connClose {
+			c.conn.SetDeadline(time.Now().Add(idleTimeout))
+		}
+		c.connMutex.Unlock()
+	}
 	return n, err
 }
 
 func (c *countReader) Close() error { return c.r.Close() }
 
 type countWriter struct {
-	w http.ResponseWriter
-	n atomic.Int64
+	w     http.ResponseWriter
+	n     *atomic.Int64
+	limit int64
+
+	conn      net.Conn
+	connClose *bool
+	connMutex *sync.Mutex
 }
 
 func (c *countWriter) Header() http.Header { return c.w.Header() }
@@ -233,8 +294,25 @@ func (c *countWriter) Header() http.Header { return c.w.Header() }
 func (c *countWriter) WriteHeader(code int) { c.w.WriteHeader(code) }
 
 func (c *countWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
+	rem := c.limit - c.n.Load()
+	if rem <= 0 {
+		return 0, errUsageLimitReached
+	}
+	buf := p[:min(rem, int64(len(p)))]
+
+	n, err := c.w.Write(buf)
 	c.n.Add(int64(n))
+
+	if n > 0 && c.conn != nil {
+		c.connMutex.Lock()
+		if !*c.connClose {
+			c.conn.SetDeadline(time.Now().Add(idleTimeout))
+		}
+		c.connMutex.Unlock()
+	}
+	if err == nil && n < len(p) {
+		return n, errUsageLimitReached
+	}
 	return n, err
 }
 

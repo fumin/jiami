@@ -93,7 +93,9 @@ func NewHandler(methods map[string]MethodParams, auth Authorizer) func(w http.Re
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		result, err := handle(r.Context(), methods, r.Body)
+		const maxBody = 64 << 10 // 64kb
+		body := http.MaxBytesReader(w, r.Body, maxBody)
+		result, err := handle(r.Context(), methods, body)
 		if err != nil {
 			json.MarshalWrite(w, response{Error: err}, jsonOpts)
 			return

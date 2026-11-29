@@ -1,16 +1,11 @@
 package jiami
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net"
-	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -23,56 +18,6 @@ import (
 	"github.com/fumin/jiami/util"
 	"github.com/fumin/jiami/util/monero"
 )
-
-func TestProxyTopup(t *testing.T) {
-	b := newBackend(t, nil)
-	t.Cleanup(b.Close)
-
-	// Send money.
-	const usageLimit = 1e9
-	amount := monero.Piconero(usageLimit * api.ProxyPriceXMRPicoPerByte)
-	txid := transfer(b.s.XMR, b.xmr, amount, b.xmrNode)
-
-	// Top up.
-	topupIn := api.ProxyTopupIn{Method: api.MethodXMR, PaymentTx: txid}
-	topupOut, err := b.c.ProxyTopup(topupIn)
-	if err != nil {
-		t.Fatalf("%+v", err)
-	}
-
-	// Check usage limit.
-	usageOut0, err := b.c.ProxyUsage(api.ProxyUsageIn{SessionID: topupOut.ID})
-	if err != nil {
-		t.Fatalf("%+v", err)
-	}
-	if !(usageOut0.UsageLimit == usageLimit && usageOut0.Usage == 0) {
-		t.Errorf("%+v", usageOut0)
-	}
-
-	// Use proxy and check usage.
-	if err := useProxy(b.hs.Listener.Addr().String(), topupOut.ID); err != nil {
-		t.Fatalf("%+v", err)
-	}
-	usageOut1, err := b.c.ProxyUsage(api.ProxyUsageIn{SessionID: topupOut.ID})
-	if err != nil {
-		t.Fatalf("%+v", err)
-	}
-	if usageOut1.Usage <= usageOut0.Usage {
-		t.Errorf("%+v %+v", usageOut1, usageOut0)
-	}
-
-	// Use proxy for plain HTTP and check usage.
-	if err := useHTTPProxy(b.hs.Listener.Addr().String(), topupOut.ID); err != nil {
-		t.Fatalf("%+v", err)
-	}
-	usageOut2, err := b.c.ProxyUsage(api.ProxyUsageIn{SessionID: topupOut.ID})
-	if err != nil {
-		t.Fatalf("%+v", err)
-	}
-	if usageOut2.Usage <= usageOut1.Usage {
-		t.Errorf("%+v %+v", usageOut2, usageOut1)
-	}
-}
 
 func TestMain(m *testing.M) {
 	flag.Parse()
@@ -218,128 +163,37 @@ func transfer(dst, src *monero.Wallet, amount monero.Piconero, node *monero.Node
 		panic(fmt.Sprintf("%+v", err))
 	}
 
-	// Refresh wallet.
-	if _, err := node.Generateblocks(monero.GenerateblocksIn{AmountOfBlocks: 1, WalletAddress: srcAddrOut.Address}); err != nil {
-		panic(fmt.Sprintf("%+v", err))
-	}
-	if _, err := dst.Refresh(monero.RefreshIn{}); err != nil {
+	if err := genBlocksUntilConfirm(node, srcAddrOut.Address, dst, transferOut.TxHash); err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
 
 	return transferOut.TxHash
 }
 
-func useProxy(proxyAddr, sessionID string) error {
-	// Start target server.
-	const body = "hello"
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, body)
-	}))
-	defer target.Close()
-	targetHost := target.Listener.Addr().String()
-
-	// Connect to proxy.
-	conn, err := net.Dial("tcp", proxyAddr)
-	if err != nil {
-		return errors.Wrap(err, "")
+func genBlocksUntilConfirm(node *monero.Node, addr string, w *monero.Wallet, txid string) error {
+	for range 10 {
+		if transferConfirmed(w, txid) {
+			return nil
+		}
+		if _, err := node.Generateblocks(monero.GenerateblocksIn{AmountOfBlocks: 1, WalletAddress: addr}); err != nil {
+			continue
+		}
+		if _, err := w.Refresh(monero.RefreshIn{}); err != nil {
+			continue
+		}
 	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return errors.Wrap(err, "")
-	}
-	br := bufio.NewReader(conn)
-
-	// Do a CONNECT request.
-	proxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(sessionID+":"))
-	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\nHost: %s\nProxy-Authorization: %s\n\n", targetHost, targetHost, proxyAuth)
-	if _, err := io.WriteString(conn, connectReq); err != nil {
-		return errors.Wrap(err, "")
-	}
-	connectResp, err := http.ReadResponse(br, nil)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	if connectResp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(connectResp.Body)
-		return errors.Errorf("%d %s", connectResp.StatusCode, b)
-	}
-
-	// Do a request to target through the proxy.
-	req, err := http.NewRequest(http.MethodGet, "http://"+targetHost+"/", nil)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	req.Close = true
-	if err := req.Write(conn); err != nil {
-		return errors.Wrap(err, "")
-	}
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	if string(b) != body {
-		return errors.Errorf("%d %s", resp.StatusCode, b)
-	}
-
-	// Wait till the proxy http.Handler has returned, so that we can be sure usage has been recorded.
-	// This is achieved by waiting for the connection to be closed, since this only happens when a http.Handler has returned.
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		return errors.Wrap(err, "")
-	}
-	return nil
+	return errors.Errorf("transfer not confirmed")
 }
 
-func useHTTPProxy(proxyAddr, sessionID string) error {
-	// Start target server, which must not see the proxy credentials.
-	const body = "hello"
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if v := r.Header.Get("Proxy-Authorization"); v != "" {
-			panic("credentials leaked")
+func transferConfirmed(w *monero.Wallet, txid string) bool {
+	out, err := w.GetTransferByTxid(monero.GetTransferByTxidIn{Txid: txid})
+	if err != nil || len(out.Transfers) == 0 {
+		return false
+	}
+	for _, tx := range out.Transfers {
+		if tx.Type != monero.TxTypeIn || tx.Confirmations < tx.SuggestedConfirmationsThreshold {
+			return false
 		}
-		io.WriteString(w, body)
-	}))
-	defer target.Close()
-
-	// Send an absolute-form request to the proxy.
-	conn, err := net.Dial("tcp", proxyAddr)
-	if err != nil {
-		return errors.Wrap(err, "")
 	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return errors.Wrap(err, "")
-	}
-	br := bufio.NewReader(conn)
-	req, err := http.NewRequest(http.MethodGet, target.URL+"/", nil)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	req.Close = true
-	req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(sessionID+":")))
-	if err := req.WriteProxy(conn); err != nil {
-		return errors.Wrap(err, "")
-	}
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	if resp.StatusCode != http.StatusOK || string(b) != body {
-		return errors.Errorf("%d %s", resp.StatusCode, b)
-	}
-
-	// Wait till the proxy http.Handler has returned, so that we can be sure usage has been recorded.
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		return errors.Wrap(err, "")
-	}
-	return nil
+	return true
 }

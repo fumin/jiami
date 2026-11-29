@@ -1,7 +1,11 @@
 # HTTP Proxy
 
 This proxy allows you to hide your IP address and location from websites you visit.
-All interactions and payments with this service are conducted anynomously.
+
+The sites you visit see your traffic as coming from a genuine home or mobile connection in Asia.
+This lets you use sites that block other VPN providers because they require residential IP addresses.
+
+All interactions and payments with this service are conducted anonymously.
 No registrations needed.
 
 ## Getting started
@@ -106,9 +110,17 @@ In this example, paying 0.01 XMR raised your usage limit from `1000000` to `1001
 
 When your usage exceeds your usage limit, the proxy responds with `407 Proxy Authentication Required` and the message `payment required, usage ... exceeds limit ... bytes, please top up`.
 
-### Free trials
+## FAQ
 
-We offer free trials so that you can test out this service to see if it suits your needs.
+### Do you support [Tor](https://www.torproject.org/)?
+
+Yes, all services and APIs can be accessed through our Tor address:
+
+<http://fnhgjn2uta55vmpgsvquatn6daar7ppjke6viqoerbff5ifibgd6o4qd.onion>
+
+### Are there free trials?
+
+Yes, we offer free trials so that you can test out this service to see if it suits your needs.
 Please contact us through the channels below.
 
 ## Contact

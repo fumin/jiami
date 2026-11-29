@@ -83,5 +83,9 @@ func readSecret(fpath string) (Secret, error) {
 	if err := util.ParseEnv(&s, f); err != nil {
 		return Secret{}, errors.Wrap(err, "")
 	}
+
+	if s.Password.Reveal() == "" {
+		return Secret{}, errors.Errorf("secret not set")
+	}
 	return s, nil
 }

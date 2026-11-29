@@ -124,6 +124,10 @@ func AdminLoginDo(s *Server, w http.ResponseWriter, r *http.Request) {
 }
 
 func AdminLogout(s *Server, w http.ResponseWriter, r *http.Request) {
+	if !s.auth.Check(w, r) {
+		return
+	}
+
 	s.auth.RotateToken()
 	s.auth.DeleteCookie(w)
 	http.Redirect(w, r, PathAdminLogin, http.StatusSeeOther)

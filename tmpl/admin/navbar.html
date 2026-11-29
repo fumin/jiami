@@ -5,7 +5,9 @@
 	</div>
 	<div style="">
 		{{if .LoggedIn}}
-		<a href="{{.PathLogout}}">logout</a>
+		<form method="POST" action="{{.PathLogout}}" style="display: inline;">
+			<button type="submit">logout</button>
+		</form>
 		{{else}}
 		<a href="{{.PathLogin}}">login</a>
 		{{end}}
