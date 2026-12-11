@@ -123,6 +123,30 @@ Yes, all services and APIs can be accessed through our Tor address:
 Yes, we offer free trials so that you can test out this service to see if it suits your needs.
 Please contact us through the channels below.
 
+### Do you support Ethereum payments?
+
+Yes, we do.
+However, since Ethereum payments are public, you need to additionally sign your `txID` and present the resulting signature when topping up.
+This prevents others from looking up your `txID` from the public blockchain, and using it to top up before you.
+
+Please pay to the service address `0xe1e396d1c74a7367C1BA58060bcA573AB3619aA1`.
+The price is 0.0024 ETH/GB.
+The signature scheme is [ERC-191](https://eips.ethereum.org/EIPS/eip-191) (`personal_sign`), and the signed message is the 32 bytes of the `txID`, not its hex text.
+
+In the example below, we assume your wallet's private key is `0xaf5ead4413ff4b78bc94191a2926ae9ccbec86ce099d65aaf469e9eb1a0fa87f`.
+Moreover, from that private key, you paid 0.0024 ETH, and your transaction ID is `0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7`.
+
+The ERC-191 signature computed from the above private key and `txID` is `0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c`.
+To check that your software signs the way our server expects, sign the above `txID` with the above private key: you should get exactly this signature.
+
+Top up with the `txID` and signature:
+
+```
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
+# Output:
+# {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000000,"Usage":0}}
+```
+
 ## Contact
 
 Mastodon: https://mastodon.social/@shaoyu

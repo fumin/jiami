@@ -11,6 +11,7 @@ import (
 	"log"
 	"maps"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,7 +30,6 @@ import (
 	"github.com/fumin/jiami/auth"
 	"github.com/fumin/jiami/util"
 	"github.com/fumin/jiami/util/gvisor"
-	"github.com/fumin/jiami/util/monero"
 	"github.com/fumin/jiami/util/pseudoterminal"
 )
 
@@ -95,11 +95,10 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 }
 
 func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err error) {
-	received, err := xmrReceived(s.XMR, s.XMRAddr, in.Method, in.PaymentTx)
+	paid, err := vmPaid(ctx, s, in)
 	if err != nil {
 		return out, errors.Wrap(err, "")
 	}
-	usageLimit := received * 3600 / api.VMPriceXMRPicoPerHour
 
 	newVM := false
 	id := in.ID
@@ -110,9 +109,8 @@ func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err erro
 
 	if newVM {
 		const minTopup = time.Minute
-		minTopupXMR := monero.Piconero(math.Ceil(minTopup.Hours() * api.VMPriceXMRPicoPerHour))
-		if received < minTopupXMR {
-			return out, errors.Errorf("topup amount %d less than minimum %d (%s)", received, minTopupXMR, minTopup)
+		if paid < minTopup {
+			return out, errors.Errorf("topup amount pays for %s, less than minimum %s", paid, minTopup)
 		}
 	}
 
@@ -131,6 +129,7 @@ func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err erro
 	if _, err := tx.ExecContext(ctx, "INSERT INTO payment (method, tx, service, serviceID) VALUES (?, ?, ?, ?)", in.Method, in.PaymentTx, serviceVM, id); err != nil {
 		return out, errors.Wrap(err, "")
 	}
+	usageLimit := int64(paid / time.Second)
 	if newVM {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO vm (id, usageLimit, usage, createAt) VALUES (?, ?, ?, ?)", id, usageLimit, 0, time.Now().Unix()); err != nil {
 			return out, errors.Wrap(err, "")
@@ -657,4 +656,24 @@ func nextMonday(t time.Time) time.Time {
 		days = 7
 	}
 	return time.Date(t.Year(), t.Month(), t.Day()+days, 0, 0, 0, 0, t.Location())
+}
+
+func vmPaid(ctx context.Context, s *Server, in api.VMTopupIn) (time.Duration, error) {
+	method, received, err := s.payment.Received(ctx, string(in.Method), in.PaymentTx, in.Signature)
+	if err != nil {
+		return -1, errors.Wrap(err, "")
+	}
+	var pricePerHour int64
+	switch method {
+	case api.MethodXMR:
+		pricePerHour = api.VMPriceXMRPicoPerHour
+	case api.MethodETH:
+		pricePerHour = api.VMPriceETHWeiPerHour
+	default:
+		return -1, errors.Errorf("unsupported payment method %q", method)
+	}
+
+	paid := new(big.Int).Mul(received, big.NewInt(int64(time.Hour)))
+	paid.Quo(paid, big.NewInt(pricePerHour))
+	return time.Duration(paid.Int64()), nil
 }

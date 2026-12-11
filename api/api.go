@@ -2,11 +2,15 @@ package api
 
 import (
 	"github.com/fumin/jiami/util/jsonrpc"
+	"github.com/fumin/jiami/util/payment"
 )
 
 const (
 	ProxyPriceXMRPicoPerByte = 10
-	VMPriceXMRPicoPerHour    = 15000000
+	ProxyPriceETHWeiPerByte  = 2400000
+
+	VMPriceXMRPicoPerHour = 20000000
+	VMPriceETHWeiPerHour  = 5000000000000
 )
 
 type Client struct {
@@ -17,15 +21,18 @@ func NewClient(host string) *Client {
 	return &Client{url: "http://" + host + "/json_rpc"}
 }
 
-type PaymentMethod string
+type PaymentMethod = payment.PaymentMethod
 
 const (
-	MethodXMR PaymentMethod = "xmr"
+	MethodXMR = payment.MethodXMR
+	MethodETH = payment.MethodETH
 )
 
 type ProxyTopupIn struct {
 	Method    PaymentMethod
 	PaymentTx string
+	Signature string
+
 	SessionID string
 }
 
@@ -52,7 +59,9 @@ func (c *Client) ProxyUsage(in ProxyUsageIn) (out Session, err error) {
 type VMTopupIn struct {
 	Method    PaymentMethod
 	PaymentTx string
-	ID        string
+	Signature string
+
+	ID string
 }
 
 type VM struct {

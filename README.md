@@ -27,3 +27,9 @@ Before developing and testing, make sure to
 * run `cmd/backend` to start the monero node and other backends.
 
 ## TODO
+
+Thunder
+* https://dev.ecash.com/config
+* https://github.com/ecash-com/ecash-wallet-mobile/blob/7465d94dbeb8f5e938937969999a21b2468376a4/Packages/WalletService/Sources/WalletService/NetworkRegistry.swift#L183
+* https://github.com/LayerTwo-Labs/thunder-rust
+* Thunder counterpart of ERC-191

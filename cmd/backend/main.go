@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/pkg/errors"
 
 	"github.com/fumin/jiami/config"
@@ -103,10 +104,28 @@ func checkBackends(ctx context.Context) error {
 }
 
 func checkBackendsOnce() error {
+	if err := checkGeth(); err != nil {
+		return errors.Wrap(err, backendconfig.Default.Geth)
+	}
 	for _, w := range xmrWallets() {
 		if _, err := monero.NewWallet(w.host).GetBalance(monero.GetBalanceIn{}); err != nil {
 			return errors.Wrap(err, w.host)
 		}
+	}
+	return nil
+}
+
+func checkGeth() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := ethclient.DialContext(ctx, "http://"+backendconfig.Default.Geth)
+	if err != nil {
+		return errors.Wrap(err, "")
+	}
+	defer c.Close()
+
+	if _, err := c.BlockNumber(ctx); err != nil {
+		return errors.Wrap(err, "")
 	}
 	return nil
 }
@@ -205,6 +224,11 @@ func startCmds(ctx context.Context) ([]*exec.Cmd, chan exitEvent, error) {
 		return cmds, exits, errors.Wrap(err, "")
 	}
 
+	// Start geth, the Ethereum development node.
+	if err := start(gethCmd()...); err != nil {
+		return cmds, exits, errors.Wrap(err, "")
+	}
+
 	// Start wallet RPCs.
 	for _, w := range xmrWallets() {
 		if err := os.MkdirAll(w.dir(), 0700); err != nil {
@@ -243,6 +267,29 @@ func waitMonerod(ctx context.Context) error {
 			return errors.Wrap(ctx.Err(), "")
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+func gethCmd() []string {
+	cfg, err := config.Dev()
+	if err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	splitted := strings.SplitN(backendconfig.Default.Geth, ":", 2)
+	ip, port := splitted[0], splitted[1]
+	return []string{
+		"geth",
+		"--dev",
+		// Mine only when there are pending transactions or withdrawals, which DevMine adds.
+		"--dev.period", "0",
+		// Keep the chain across restarts, so that transaction IDs recorded in the database are not reused.
+		"--datadir", filepath.Join(cfg.Root, "geth"),
+		"--http",
+		"--http.addr", ip,
+		"--http.port", port,
+		"--http.api", "eth,dev",
+		"--ipcdisable",
+		"--verbosity", "2",
 	}
 }
 

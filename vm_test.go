@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/config/backendconfig"
 	"github.com/fumin/jiami/util"
 	"github.com/fumin/jiami/util/monero"
 )
@@ -27,7 +29,7 @@ func TestVMTopup(t *testing.T) {
 	// Send money.
 	const usageLimit time.Duration = time.Hour
 	amount := monero.Piconero(usageLimit.Hours() * api.VMPriceXMRPicoPerHour)
-	txid0 := transfer(b.s.XMR, b.xmr, amount, b.xmrNode)
+	txid0 := transfer(b.s.C.XMR, backendconfig.Default.TestXMR1, amount)
 
 	// Top up.
 	topupIn0 := api.VMTopupIn{Method: api.MethodXMR, PaymentTx: txid0}
@@ -76,7 +78,7 @@ func TestVMTopup(t *testing.T) {
 	}
 
 	// Top up for the same VM.
-	txid1 := transfer(b.s.XMR, b.xmr, amount, b.xmrNode)
+	txid1 := transfer(b.s.C.XMR, backendconfig.Default.TestXMR1, amount)
 	topupIn1 := api.VMTopupIn{Method: api.MethodXMR, PaymentTx: txid1, ID: id}
 	if _, err := b.c.VMTopup(topupIn1); err != nil {
 		t.Fatalf("%+v", err)
@@ -86,6 +88,41 @@ func TestVMTopup(t *testing.T) {
 		t.Fatalf("%+v", err)
 	}
 	if !(vm1.UsageLimit == int(2*usageLimit.Seconds()) && vm1.Usage > vm0.Usage) {
+		t.Errorf("%+v", vm1)
+	}
+}
+
+func TestVMTopupETH(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, nil)
+	t.Cleanup(b.Close)
+
+	// Send money.
+	const usageLimit time.Duration = time.Hour
+	amount := big.NewInt(int64(usageLimit.Hours() * api.VMPriceETHWeiPerHour))
+	txid0 := ethTransfer(b.s.C.ETHAddr, b.ethDevAcc, amount)
+	sig0 := ethSign(b.ethDevAcc, txid0.Bytes())
+
+	// Top up.
+	topupIn0 := api.VMTopupIn{Method: api.MethodETH, PaymentTx: txid0.Hex(), Signature: sig0}
+	topupOut0, err := b.c.VMTopup(topupIn0)
+	if err != nil {
+		t.Fatalf("%+v", err)
+	}
+	if !(topupOut0.UsageLimit == int(usageLimit.Seconds()) && topupOut0.Running) {
+		t.Errorf("%+v", topupOut0)
+	}
+	id := topupOut0.ID
+
+	// Top up for the same VM.
+	txid1 := ethTransfer(b.s.C.ETHAddr, b.ethDevAcc, amount)
+	sig1 := ethSign(b.ethDevAcc, txid1.Bytes())
+	topupIn1 := api.VMTopupIn{Method: api.MethodETH, PaymentTx: txid1.Hex(), Signature: sig1, ID: id}
+	vm1, err := b.c.VMTopup(topupIn1)
+	if err != nil {
+		t.Fatalf("%+v", err)
+	}
+	if !(vm1.ID == id && vm1.UsageLimit == int(2*usageLimit.Seconds())) {
 		t.Errorf("%+v", vm1)
 	}
 }

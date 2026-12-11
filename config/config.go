@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/fumin/jiami/config/backendconfig"
 	"github.com/fumin/jiami/util"
 	"github.com/pkg/errors"
 )
@@ -20,6 +21,9 @@ type Config struct {
 	Root string
 	DB   string
 	XMR  string
+
+	ETH     string
+	ETHAddr string
 
 	VMRoot             string
 	VMRam              uint64
@@ -39,10 +43,13 @@ func Prod() (Config, error) {
 		return Config{}, errors.Wrap(err, "")
 	}
 	cfg := Config{
-		Secret:             secret,
-		Addr:               ":28877",
-		Root:               filepath.Join(projDir, "data"),
-		XMR:                "127.0.0.1:28088",
+		Secret:  secret,
+		Addr:    ":28877",
+		Root:    filepath.Join(projDir, "data"),
+		XMR:     "127.0.0.1:28088",
+		ETH:     "https://ethereum-rpc.publicnode.com",
+		ETHAddr: "0xe1e396d1c74a7367C1BA58060bcA573AB3619aA1",
+
 		VMRam:              1024 << 20,
 		VMMaxNum:           4,
 		VMUsageGranularity: time.Hour,
@@ -63,6 +70,8 @@ func Dev() (Config, error) {
 		Addr:               ":28877",
 		Root:               root,
 		XMR:                "127.0.0.1:28088",
+		ETH:                "http://" + backendconfig.Default.Geth,
+		ETHAddr:            "0x1111111111111111111111111111111111111111",
 		VMRam:              64 << 20,
 		VMMaxNum:           2,
 		VMUsageGranularity: time.Hour,
