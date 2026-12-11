@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/config/backendconfig"
 	"github.com/fumin/jiami/util/monero"
 	"github.com/fumin/jiami/util/publicdialer"
 )
@@ -40,7 +42,7 @@ func TestProxyTopup(t *testing.T) {
 	// Send money.
 	const usageLimit = 1e9
 	amount := monero.Piconero(usageLimit * api.ProxyPriceXMRPicoPerByte)
-	txid := transfer(b.s.XMR, b.xmr, amount, b.xmrNode)
+	txid := transfer(b.s.C.XMR, backendconfig.Default.TestXMR1, amount)
 
 	// Top up.
 	topupIn := api.ProxyTopupIn{Method: api.MethodXMR, PaymentTx: txid}
@@ -104,6 +106,28 @@ func TestProxyTopup(t *testing.T) {
 	}
 }
 
+func TestProxyTopupETH(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, nil)
+	t.Cleanup(b.Close)
+
+	// Send money.
+	const usageLimit = 1e6
+	amount := big.NewInt(usageLimit * api.ProxyPriceETHWeiPerByte)
+	txid := ethTransfer(b.s.C.ETHAddr, b.ethDevAcc, amount)
+	sig := ethSign(b.ethDevAcc, txid.Bytes())
+
+	// Top up.
+	topupIn := api.ProxyTopupIn{Method: api.MethodETH, PaymentTx: txid.Hex(), Signature: sig}
+	topupOut, err := b.c.ProxyTopup(topupIn)
+	if err != nil {
+		t.Fatalf("%+v", err)
+	}
+	if !(topupOut.UsageLimit == usageLimit && topupOut.Usage == 0) {
+		t.Errorf("%+v", topupOut)
+	}
+}
+
 func TestProxyNonPublicDsts(t *testing.T) {
 	b := newBackend(t, nil)
 	t.Cleanup(b.Close)
@@ -129,7 +153,7 @@ func TestProxyNonPublicDsts(t *testing.T) {
 			// Send money.
 			const usageLimit = 1e9
 			amount := monero.Piconero(usageLimit * api.ProxyPriceXMRPicoPerByte)
-			txid := transfer(b.s.XMR, b.xmr, amount, b.xmrNode)
+			txid := transfer(b.s.C.XMR, backendconfig.Default.TestXMR1, amount)
 			// Top up.
 			topupIn := api.ProxyTopupIn{Method: api.MethodXMR, PaymentTx: txid}
 			topupOut, err := b.c.ProxyTopup(topupIn)

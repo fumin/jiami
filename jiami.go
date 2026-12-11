@@ -18,7 +18,7 @@ import (
 	"github.com/fumin/jiami/config"
 	"github.com/fumin/jiami/util/gvisor"
 	"github.com/fumin/jiami/util/jsonrpc"
-	"github.com/fumin/jiami/util/monero"
+	"github.com/fumin/jiami/util/payment"
 	"github.com/fumin/jiami/util/publicdialer"
 	"github.com/pkg/errors"
 	"github.com/tailscale/sqlite"
@@ -71,8 +71,7 @@ type Server struct {
 	C       config.Config
 	Root    *os.Root
 	DB      *sql.DB
-	XMR     *monero.Wallet
-	XMRAddr string
+	payment *payment.Processor
 
 	auth        *auth.Authorizer
 	vmService   *vmService
@@ -99,13 +98,10 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "")
 	}
-	// XMR wallet.
-	s.XMR = monero.NewWallet(s.C.XMR)
-	addrOut, err := s.XMR.GetAddress(monero.GetAddressIn{AddressIndex: []int{0}})
+	s.payment, err = payment.NewProcessor(ctx, s.C.XMR, s.C.ETH, s.C.ETHAddr)
 	if err != nil {
 		return nil, errors.Wrap(err, "")
 	}
-	s.XMRAddr = addrOut.Address
 
 	// Miscellaneous.
 	s.auth = auth.NewAuthorizer()
@@ -158,6 +154,7 @@ func (s *Server) Close() error {
 	s.vmService.Close()
 	s.vouchers.Close()
 	s.DB.Close()
+	s.payment.Close()
 	return nil
 }
 

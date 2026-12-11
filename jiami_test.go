@@ -6,10 +6,18 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/pkg/errors"
 
 	"github.com/fumin/jiami/api"
@@ -29,12 +37,10 @@ func TestMain(m *testing.M) {
 type backend struct {
 	s *Server
 
-	xmrNode *monero.Node
-	xmr     *monero.Wallet
-	xmrAddr string
-
 	hs *httptest.Server
 	c  *api.Client
+
+	ethDevAcc string
 }
 
 func newBackend(t *testing.T, fixtures func(context.Context, *sql.DB) error) *backend {
@@ -54,6 +60,8 @@ func newBackend(t *testing.T, fixtures func(context.Context, *sql.DB) error) *ba
 		Root:               t.TempDir(),
 		DB:                 fmt.Sprintf("file:/%s?vfs=memdb", t.Name()),
 		XMR:                backendCfg.TestXMR0,
+		ETH:                "http://" + backendCfg.Geth,
+		ETHAddr:            "0x2222222222222222222222222222222222222222",
 		VMRoot:             devCfg.VMRoot,
 		VMRam:              64 << 20,
 		VMMaxNum:           2,
@@ -76,20 +84,21 @@ func newBackend(t *testing.T, fixtures func(context.Context, *sql.DB) error) *ba
 		panic(fmt.Sprintf("%+v", err))
 	}
 
-	// Setup monero wallet.
-	b.xmrNode, err = monero.NewNode(backendCfg.Monerod)
+	// Add some funds to TestXMR1 wallet.
+	if err := fundXMRWallet(backendCfg.TestXMR1); err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	// Get the ETH developer account which is automatically funded.
+	ethc, err := ethclient.DialContext(ctx, "http://"+backendconfig.Default.Geth)
 	if err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
-	b.xmr = monero.NewWallet(backendCfg.TestXMR1)
-	addrResp, err := b.xmr.GetAddress(monero.GetAddressIn{AddressIndex: []int{0}})
-	if err != nil {
+	defer ethc.Close()
+	var accounts []common.Address
+	if err := ethc.Client().Call(&accounts, "eth_accounts"); err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
-	b.xmrAddr = addrResp.Address
-	if err := fundXMRWallet(b.xmrNode, b.xmr); err != nil {
-		panic(fmt.Sprintf("%+v", err))
-	}
+	b.ethDevAcc = accounts[0].Hex()
 
 	// Start server listening on random port.
 	b.hs = httptest.NewServer(b.s.Server.Handler)
@@ -102,7 +111,13 @@ func (b *backend) Close() {
 	b.s.Close()
 }
 
-func fundXMRWallet(node *monero.Node, w *monero.Wallet) error {
+func fundXMRWallet(wallet string) error {
+	node, err := monero.NewNode(backendconfig.Default.Monerod)
+	if err != nil {
+		return errors.Wrap(err, "")
+	}
+	w := monero.NewWallet(wallet)
+
 	// Make sure wallet has at least minUnlocked funds.
 	minUnlocked := monero.Picos(1)
 
@@ -140,13 +155,19 @@ func fundXMRWallet(node *monero.Node, w *monero.Wallet) error {
 	return nil
 }
 
-func transfer(dst, src *monero.Wallet, amount monero.Piconero, node *monero.Node) string {
-	// Get addresses.
-	srcAddrOut, err := src.GetAddress(monero.GetAddressIn{})
+func transfer(dst, src string, amount monero.Piconero) string {
+	dstWallet, srcWallet := monero.NewWallet(dst), monero.NewWallet(src)
+	node, err := monero.NewNode(backendconfig.Default.Monerod)
 	if err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
-	dstAddrOut, err := dst.GetAddress(monero.GetAddressIn{})
+
+	// Get addresses.
+	srcAddrOut, err := srcWallet.GetAddress(monero.GetAddressIn{})
+	if err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	dstAddrOut, err := dstWallet.GetAddress(monero.GetAddressIn{})
 	if err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
@@ -158,12 +179,12 @@ func transfer(dst, src *monero.Wallet, amount monero.Piconero, node *monero.Node
 			Amount:  amount,
 		},
 	}}
-	transferOut, err := src.Transfer(transferIn)
+	transferOut, err := srcWallet.Transfer(transferIn)
 	if err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
 
-	if err := genBlocksUntilConfirm(node, srcAddrOut.Address, dst, transferOut.TxHash); err != nil {
+	if err := genBlocksUntilConfirm(node, srcAddrOut.Address, dstWallet, transferOut.TxHash); err != nil {
 		panic(fmt.Sprintf("%+v", err))
 	}
 
@@ -196,4 +217,131 @@ func transferConfirmed(w *monero.Wallet, txid string) bool {
 		}
 	}
 	return true
+}
+
+func ethTransfer(dst, src string, amount *big.Int) common.Hash {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := ethclient.DialContext(ctx, "http://"+backendconfig.Default.Geth)
+	if err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	defer c.Close()
+
+	txid, err := transferETHOnce(ctx, c, common.HexToAddress(dst), common.HexToAddress(src), amount)
+	if err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	if err := finalizeETH(ctx, c, txid); err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	return txid
+}
+
+// ethSendMu serializes transferETHOnce.
+var ethSendMu sync.Mutex
+
+func transferETHOnce(ctx context.Context, c *ethclient.Client, dst, src common.Address, amount *big.Int) (common.Hash, error) {
+	// Parallel tests send from the same account, so choose nonces one transaction at a time.
+	ethSendMu.Lock()
+	defer ethSendMu.Unlock()
+
+	tx, err := ethSignTx(ctx, c, dst, src, amount)
+	if err != nil {
+		return common.Hash{}, errors.Wrap(err, "")
+	}
+	receipt, err := c.SendTransactionSync(ctx, tx, nil)
+	if err != nil {
+		return common.Hash{}, errors.Wrap(err, "")
+	}
+
+	return receipt.TxHash, nil
+}
+
+func ethSignTx(ctx context.Context, c *ethclient.Client, dst, src common.Address, amount *big.Int) (*types.Transaction, error) {
+	nonce, err := c.PendingNonceAt(ctx, src)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+	tip, err := c.SuggestGasTipCap(ctx)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+	head, err := c.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+	maxFee := new(big.Int).Add(new(big.Int).Mul(head.BaseFee, big.NewInt(2)), tip)
+
+	// Have the node sign the transaction, since it holds the key of src.
+	args := map[string]any{
+		"from":                 src,
+		"to":                   dst,
+		"value":                (*hexutil.Big)(amount),
+		"gas":                  hexutil.Uint64(params.TxGas),
+		"nonce":                hexutil.Uint64(nonce),
+		"maxFeePerGas":         (*hexutil.Big)(maxFee),
+		"maxPriorityFeePerGas": (*hexutil.Big)(tip),
+	}
+	var signed struct {
+		Tx *types.Transaction `json:"tx"`
+	}
+	if err := c.Client().CallContext(ctx, &signed, "eth_signTransaction", args); err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+	return signed.Tx, nil
+}
+
+func ethSign(account string, message []byte) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := ethclient.DialContext(ctx, "http://"+backendconfig.Default.Geth)
+	if err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	defer c.Close()
+
+	var sig hexutil.Bytes
+	if err := c.Client().CallContext(ctx, &sig, "eth_sign", common.HexToAddress(account), hexutil.Bytes(message)); err != nil {
+		panic(fmt.Sprintf("%+v", err))
+	}
+	return sig.String()
+}
+
+func isFinalizedETH(ctx context.Context, c *ethclient.Client, txid common.Hash) (bool, error) {
+	receipt, err := c.TransactionReceipt(ctx, txid)
+	if err != nil {
+		return false, errors.Wrap(err, "")
+	}
+	finalized, err := c.HeaderByNumber(ctx, big.NewInt(int64(rpc.FinalizedBlockNumber)))
+	if err != nil {
+		return false, errors.Wrap(err, "")
+	}
+	return receipt.BlockNumber.Cmp(finalized.Number) <= 0, nil
+}
+
+func finalizeETH(ctx context.Context, c *ethclient.Client, txid common.Hash) error {
+	// Mine blocks by having the dev account pay nothing to itself.
+	var accounts []common.Address
+	if err := c.Client().CallContext(ctx, &accounts, "eth_accounts"); err != nil {
+		return errors.Wrap(err, "")
+	}
+	if len(accounts) == 0 {
+		return errors.Errorf("no accounts")
+	}
+	dev := accounts[0]
+	// geth --dev finalizes every 32 blocks.
+	for range 100 {
+		ok, err := isFinalizedETH(ctx, c, txid)
+		if err != nil {
+			return errors.Wrap(err, "")
+		}
+		if ok {
+			return nil
+		}
+		if _, err := transferETHOnce(ctx, c, dev, dev, new(big.Int)); err != nil {
+			return errors.Wrap(err, "")
+		}
+	}
+	return errors.Errorf("transaction %s not finalized", txid)
 }

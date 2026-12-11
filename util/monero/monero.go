@@ -4,7 +4,7 @@ import (
 	"github.com/fumin/jiami/util/jsonrpc"
 )
 
-type Piconero int
+type Piconero int64
 
 func (p Piconero) XMRs() float64 {
 	return float64(p) * 1e-12

@@ -12,14 +12,14 @@ No registration needed.
 ### Top up to get a new `machineID`.
 
 Pay as you go, you are billed by the second, and are free to extend your rental anytime.
-For machines with 2 vCPUs and 1GB of RAM, price is 0.000015 XMR/hour ($4.14 USD/month).
+For machines with 2 vCPUs and 1GB of RAM, price is 0.00002 XMR/hour ($4.14 USD/month).
 
 Pay in [Monero](https://www.getmonero.org/) to the service wallet address `49xkmbGAq5BahXsy8mYSroYGrZZBU4pcSd8TeURJkXhx4KywwJHXBq6DCZtajUQ9fvJ9wtaJ4opZJFfRJMAmkeWZ76Up3M2`.
 
 #### Do payment and get a transaction ID `txID`.
 
 ```
-monero-wallet-cli --wallet-file /path/to/your/wallet transfer 49xkmbGAq5BahXsy8mYSroYGrZZBU4pcSd8TeURJkXhx4KywwJHXBq6DCZtajUQ9fvJ9wtaJ4opZJFfRJMAmkeWZ76Up3M2 0.0015
+monero-wallet-cli --wallet-file /path/to/your/wallet transfer 49xkmbGAq5BahXsy8mYSroYGrZZBU4pcSd8TeURJkXhx4KywwJHXBq6DCZtajUQ9fvJ9wtaJ4opZJFfRJMAmkeWZ76Up3M2 0.002
 # Output:
 # Transaction successfully submitted, transaction <fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a>
 ```
@@ -34,10 +34,10 @@ curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":0,"Running":true}}
 ```
 
-In this example, `GDA7ZAcY6F7Z` is your `machineID`, and paying 0.0015 XMR gave you a usage limit of `360000` seconds (100 hours).
+In this example, `GDA7ZAcY6F7Z` is your `machineID`, and paying 0.002 XMR gave you a usage limit of `360000` seconds (100 hours).
 Keep your `machineID` secret, since anyone who has it can use your quota.
 
-If the server cannot find your payment yet, wait for the transaction to be included in a block (usually a few minutes) and try again.
+If the server cannot find your payment yet, wait for the transaction to be confirmed (usually a few minutes) and try again.
 Each `txID` can only be used to top up once.
 
 #### Done!
@@ -88,7 +88,7 @@ curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json
 Here `your_new_txID` is the transaction ID of a new payment made as described in [Do payment and get a transaction ID](#do-payment-and-get-a-transaction-id-txid).
 Notice in the above command that we specify your existing `machineID` `GDA7ZAcY6F7Z` in the top up call, so the newly paid quota is added to your existing machine instead of creating a new one.
 This allows you to preserve all your data and running processes on the same machine, while extending its rental time.
-In this example, paying 0.0015 XMR raised your usage limit from `360000` to `720000` seconds.
+In this example, paying 0.002 XMR raised your usage limit from `360000` to `720000` seconds.
 
 ## FAQ
 
@@ -104,6 +104,30 @@ This means you can access your machine and run any bash script straight from Tor
 
 Yes, we offer free trials so that you can test out this service to see if it suits your needs.
 Please contact us through the channels below.
+
+### Do you support Ethereum payments?
+
+Yes, we do.
+However, since Ethereum payments are public, you need to additionally sign your `txID` and present the resulting signature when topping up.
+This prevents others from looking up your `txID` from the public blockchain, and using it to top up before you.
+
+Please pay to the service address `0xe1e396d1c74a7367C1BA58060bcA573AB3619aA1`.
+The price is 0.000005 ETH/hour.
+The signature scheme is [ERC-191](https://eips.ethereum.org/EIPS/eip-191) (`personal_sign`), and the signed message is the 32 bytes of the `txID`, not its hex text.
+
+In the example below, we assume your wallet's private key is `0xaf5ead4413ff4b78bc94191a2926ae9ccbec86ce099d65aaf469e9eb1a0fa87f`.
+Moreover, from that private key, you paid 0.0005 ETH, and your transaction ID is `0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7`.
+
+The ERC-191 signature computed from the above private key and `txID` is `0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c`.
+To check that your software signs the way our server expects, sign the above `txID` with the above private key: you should get exactly this signature.
+
+Top up with the `txID` and signature:
+
+```
+curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
+# Output:
+# {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":0,"Running":true}}
+```
 
 ### How secure is this service?
 

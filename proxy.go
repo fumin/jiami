@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -20,11 +21,21 @@ import (
 )
 
 func ProxyTopup(ctx context.Context, s *Server, in api.ProxyTopupIn) (out Session, err error) {
-	received, err := xmrReceived(s.XMR, s.XMRAddr, in.Method, in.PaymentTx)
+	method, received, err := s.payment.Received(ctx, string(in.Method), in.PaymentTx, in.Signature)
 	if err != nil {
 		return out, errors.Wrap(err, "")
 	}
-	usageLimit := received / api.ProxyPriceXMRPicoPerByte
+	var pricePerByte int64
+	switch method {
+	case api.MethodXMR:
+		pricePerByte = api.ProxyPriceXMRPicoPerByte
+	case api.MethodETH:
+		pricePerByte = api.ProxyPriceETHWeiPerByte
+	default:
+		return out, errors.Errorf("unsupported payment method \"%s\"", method)
+	}
+	paidBytes := new(big.Int).Quo(received, big.NewInt(pricePerByte))
+	usageLimit := paidBytes.Int64()
 
 	newSession := false
 	sessionID := in.SessionID
