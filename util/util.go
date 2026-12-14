@@ -2,7 +2,9 @@ package util
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,9 +14,11 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/btcsuite/btcd/address/v2/base58"
 	"github.com/pkg/errors"
+	"golang.org/x/sys/unix"
 )
 
 func RandStr() string {
@@ -97,24 +101,6 @@ func ParseEnv(v any, r io.Reader) error {
 	return nil
 }
 
-// ParentPid returns the PID of pid's parent.
-func ParentPid(pid int) (int, error) {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
-	if err != nil {
-		return 0, errors.Wrap(err, "")
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "PPid:"); ok {
-			ppid, err := strconv.Atoi(strings.TrimSpace(v))
-			if err != nil {
-				return 0, errors.Wrap(err, line)
-			}
-			return ppid, nil
-		}
-	}
-	return 0, errors.Errorf("no PPid in %s", b)
-}
-
 // A Secret holds a value that prints as [REDACTED] through fmt, log/slog,
 // encoding/json, and reflection-based dumpers.
 type Secret[T any] struct {
@@ -139,3 +125,110 @@ func (Secret[T]) Format(f fmt.State, _ rune)   { f.Write([]byte("[REDACTED]")) }
 func (Secret[T]) String() string               { return "[REDACTED]" }
 func (Secret[T]) LogValue() slog.Value         { return slog.StringValue("[REDACTED]") }
 func (Secret[T]) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
+
+// ParentPid returns the PID of pid's parent.
+func ParentPid(pid int) (int, error) {
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, errors.Wrap(err, "")
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "PPid:"); ok {
+			ppid, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return 0, errors.Wrap(err, line)
+			}
+			return ppid, nil
+		}
+	}
+	return 0, errors.Errorf("no PPid in %s", b)
+}
+
+// PidExited reports whether the process with pid has exited, without blocking.
+func PidExited(pid int) (bool, error) {
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		// The process already exited and was reaped.
+		if errors.Is(err, unix.ESRCH) {
+			return true, nil
+		}
+		return false, errors.Wrap(err, "")
+	}
+	defer unix.Close(pidfd)
+
+	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+	for {
+		n, err := unix.Poll(fds, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return false, errors.Wrap(err, "")
+		}
+		return n > 0 && fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0, nil
+	}
+}
+
+// PidExitChan returns a channel that is sent when the process with pid exits.
+func PidExitChan(ctx context.Context, pid int) <-chan error {
+	c := make(chan error, 1)
+	go func() { c <- waitPidExit(ctx, pid) }()
+	return c
+}
+
+func waitPidExit(ctx context.Context, pid int) error {
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		// The process already exited and was reaped.
+		if errors.Is(err, unix.ESRCH) {
+			return nil
+		}
+		return errors.Wrap(err, "")
+	}
+	defer unix.Close(pidfd)
+
+	// Use Linux eventfd to handle ctx cancellations.
+	efd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
+		return errors.Wrap(err, "")
+	}
+	defer unix.Close(efd)
+	// Start background ctx listener.
+	efdCtx, efdCancel := context.WithCancel(ctx)
+	defer efdCancel()
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-efdCtx.Done()
+		var b [8]byte
+		binary.NativeEndian.PutUint64(b[:], 1)
+		unix.Write(efd, b[:])
+	})
+
+	fds := []unix.PollFd{
+		{Fd: int32(pidfd), Events: unix.POLLIN},
+		{Fd: int32(efd), Events: unix.POLLIN},
+	}
+	var result error
+	for {
+		_, err := unix.Poll(fds, -1)
+		switch {
+		case err == unix.EINTR:
+			continue
+		case err != nil:
+			result = errors.Wrap(err, "")
+		case fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0:
+			result = nil
+		case fds[0].Revents != 0:
+			result = errors.Errorf("pid revents %v", fds[0].Revents)
+		case fds[1].Revents != 0:
+			result = context.Cause(ctx)
+		default:
+			result = errors.Errorf("poll returned without events")
+		}
+		break
+	}
+
+	efdCancel()
+	wg.Wait()
+	return result
+}

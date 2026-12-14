@@ -130,45 +130,25 @@ func DefaultConfig(root string) Config {
 	}
 }
 
-// run runs the sandbox until its main process exits or ctx is done.
-// started is called with the container ID, runsc's state directory, and the
-// host PID of the `runsc run` process, once the container has started.
-func run(ctx context.Context, cfg Config, started func(id, state string, runscPid int)) error {
-	id := "gvisor-" + util.RandStr()
-	dir, err := os.MkdirTemp("", id)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	defer os.RemoveAll(dir)
-	if err := addNeededMounts(&cfg, dir); err != nil {
-		return errors.Wrap(err, "")
-	}
-
+// Run runs the sandbox until its main process exits or ctx is done.
+func Run(ctx context.Context, dir string, cfg Config, started func()) error {
 	// Create the listener that will be notified when runsc has started.
-	poststart, err := newPoststartListener(dir)
+	poststart, err := NewPoststartListener(dir)
 	if err != nil {
 		return errors.Wrap(err, "")
 	}
 	defer poststart.Close()
 
 	// Create command arguments.
-	runscArgs, err := makeRunscArgs(id, dir, poststart.Socket(), cfg)
+	args, unit, err := MakeArgs(dir, cfg, poststart.Socket(), false)
 	if err != nil {
 		return errors.Wrap(err, "")
 	}
-	pastaArgs, err := makePastaArgs(cfg.Blocked, cfg.NetRate, runscArgs)
-	if err != nil {
-		return errors.Wrap(err, "")
-	}
-	rootMountArgs := makeRootMountArgs(cfg.Root, bundleRoot(dir), pastaArgs)
 
 	// Create cmd so that the entire process tree is killed once we exit.
 	// This is done by setting Pdeathsig which kills our direct child.
 	// makePidnsArgs then makes sure all descendants are killed by making
 	// that child PID 1.
-	unit := id + ".scope"
-	args := append(makeSystemdArgs(unit, cfg), makePidnsArgs()...)
-	args = append(args, rootMountArgs...)
 	runCtx, cancelCmd := context.WithCancel(ctx)
 	defer cancelCmd()
 	cmd := exec.CommandContext(runCtx, args[0], args[1:]...)
@@ -193,12 +173,11 @@ func run(ctx context.Context, cfg Config, started func(id, state string, runscPi
 	}()
 
 	// Wait for the poststart hook.
-	poststartOk := func(runscPid int) {
-		started(id, filepath.Join(dir, "state"), runscPid)
-	}
-	poststartErr := poststart.Listen(poststartCtx, poststartOk)
+	poststartErr := poststart.Listen(poststartCtx)
 	if poststartErr != nil {
 		cancelCmd() // cmd no longer needs to run if poststart fails
+	} else {
+		started()
 	}
 
 	// Collect cmd's exit information.
@@ -219,19 +198,49 @@ func run(ctx context.Context, cfg Config, started func(id, state string, runscPi
 	if systemdRes == "oom-kill" {
 		return errors.Errorf("sandbox killed for exceeding MemoryMax=%d", cfg.MemoryMax)
 	}
-	// runsc's poststart hook failed.
-	if poststartErr != nil {
+	// runsc's poststart hook failed, and not because runsc exited early.
+	// This comes before the runErr check because runErr is always not nil
+	// due to cancelCmd being called.
+	if poststartErr != nil && !errors.Is(poststartErr, context.Canceled) {
 		return errors.Wrap(poststartErr, "")
 	}
 	// runsc itself failed.
 	if runErr != nil {
 		return errors.Wrapf(runErr, "%s\nstderr: %s", strings.Join(cmd.Args, " "), stderrBuf)
 	}
+	if poststartErr != nil {
+		return errors.Errorf("poststart hook did not run")
+	}
 	return nil
 }
 
-func makeSystemdArgs(unit string, cfg Config) []string {
-	return []string{
+func MakeArgs(dir string, cfg Config, poststart string, systemdCollect bool) ([]string, string, error) {
+	if err := addNeededMounts(&cfg, dir); err != nil {
+		return nil, "", errors.Wrap(err, "")
+	}
+
+	// Create command arguments.
+	id := filepath.Base(dir)
+	runscArgs, err := makeRunscArgs(id, dir, poststart, cfg)
+	if err != nil {
+		return nil, "", errors.Wrap(err, "")
+	}
+	pastaArgs, err := makePastaArgs(cfg.Blocked, cfg.NetRate, runscArgs)
+	if err != nil {
+		return nil, "", errors.Wrap(err, "")
+	}
+	rootMountArgs := makeRootMountArgs(cfg.Root, bundleRoot(dir), pastaArgs)
+
+	// Make sure all descendent processes are killed when parent exits.
+	unit := id + ".scope"
+	args := append(makeSystemdArgs(unit, cfg, systemdCollect), makePidnsArgs()...)
+	args = append(args, rootMountArgs...)
+
+	return args, unit, nil
+}
+
+func makeSystemdArgs(unit string, cfg Config, collect bool) []string {
+	args := []string{
 		"systemd-run", "--user", "--scope", "--quiet",
 		"--unit=" + unit,
 		"-p", fmt.Sprintf("MemoryMax=%d", cfg.MemoryMax),
@@ -239,6 +248,10 @@ func makeSystemdArgs(unit string, cfg Config) []string {
 		"-p", fmt.Sprintf("CPUQuota=%d%%", cfg.CPUQuota),
 		"-p", fmt.Sprintf("TasksMax=%d", cfg.TasksMax),
 	}
+	if collect {
+		args = append(args, "--collect")
+	}
+	return args
 }
 
 // systemdCleanup returns the result of unit, such as "success" or "oom-kill".
@@ -495,15 +508,13 @@ func makeRunscArgs(id, dir, poststartSock string, cfg Config) ([]string, error) 
 	// The OCI bundle, with config.json and the root filesystem.
 	// https://github.com/opencontainers/runtime-spec/blob/main/runtime.md
 	bundle := filepath.Join(dir, "bundle")
-	// runsc's container state, which is not part of the bundle.
-	state := filepath.Join(dir, "state")
 
 	if err := writeSpec(bundle, newSpec(cfg, poststartSock)); err != nil {
 		return nil, errors.Wrap(err, "")
 	}
 
 	runscArgs := []string{runscBin,
-		"--root", state,
+		"--root", statePath(dir),
 		// Writes to the root filesystem and bind mounts go to memory, never to the host.
 		"--overlay2", "all:memory",
 		// Honor SUID/SGID bits, so that su can switch to root.
@@ -516,12 +527,9 @@ func makeRunscArgs(id, dir, poststartSock string, cfg Config) ([]string, error) 
 }
 
 func newSpec(cfg Config, poststartSock string) *specs.Spec {
-	// notifySock forwards info provided by runsc to poststartSock.
-	notifySock := specs.Hook{
-		Path:    ncBin,
-		Args:    []string{ncBin, "-U", poststartSock},
-		Timeout: new(10), // seconds
-	}
+	// Add capabilities so that user in container can run the `su` command.
+	capabilities := &specs.LinuxCapabilities{
+		Bounding: []string{"CAP_SETUID", "CAP_SETGID"}}
 
 	// runsc is being run in pasta's user namespace,
 	// thus the effective UID/GID mapping the sentry's uid_map is 0.
@@ -538,25 +546,31 @@ func newSpec(cfg Config, poststartSock string) *specs.Spec {
 		GIDMappings: []specs.LinuxIDMapping{{ContainerID: 0, HostID: effectiveHostID, Size: 1}},
 	}
 
-	return &specs.Spec{
+	spec := &specs.Spec{
 		Version: specs.Version,
 		Process: &specs.Process{
-			Args: []string{sleepBin, "infinity"},
-			User: cfg.User,
-			Env:  cfg.Env,
-			Cwd:  cfg.Cwd,
-			// The capabilities su needs, to set the IDs and groups of root.
-			// Only the bounding set, so that processes have none until su runs.
-			Capabilities: &specs.LinuxCapabilities{Bounding: []string{"CAP_SETUID", "CAP_SETGID"}},
+			Args:         []string{sleepBin, "infinity"},
+			User:         cfg.User,
+			Env:          cfg.Env,
+			Cwd:          cfg.Cwd,
+			Capabilities: capabilities,
 		},
 		Root:     &specs.Root{Path: "rootfs"},
 		Hostname: "sandbox",
 		Mounts:   cfg.Mounts,
-		Hooks: &specs.Hooks{
-			Poststart: []specs.Hook{notifySock},
-		},
-		Linux: linux,
+		Linux:    linux,
 	}
+
+	if poststartSock != "" {
+		notifySock := specs.Hook{
+			Path:    ncBin,
+			Args:    []string{ncBin, "-U", poststartSock},
+			Timeout: new(10), // seconds
+		}
+		spec.Hooks = &specs.Hooks{Poststart: []specs.Hook{notifySock}}
+	}
+
+	return spec
 }
 
 func writeSpec(bundle string, s *specs.Spec) error {
@@ -590,4 +604,8 @@ func addNeededMounts(cfg *Config, dir string) error {
 
 func bundleRoot(dir string) string {
 	return filepath.Join(dir, "bundle", "rootfs")
+}
+
+func statePath(dir string) string {
+	return filepath.Join(dir, "state")
 }

@@ -8,16 +8,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"log"
-	"maps"
 	"math"
 	"math/big"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -60,14 +60,15 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 		RemainingStr string
 		remaining    time.Duration
 	}
-	ids := s.vmService.List()
-	vms := make([]runningVM, 0, len(ids))
-	for _, id := range ids {
-		vm := runningVM{RemainingStr: "unknown", remaining: math.MaxInt64}
-		if d, err := remainingTime(r.Context(), s.DB, id); err == nil {
-			vm = runningVM{RemainingStr: formatRemaining(d), remaining: d}
-		}
-		vms = append(vms, vm)
+	runnables, err := runnableVMs(r.Context(), s.DB)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("%+v", err), http.StatusInternalServerError)
+		return
+	}
+	vms := make([]runningVM, 0, len(runnables))
+	for _, m := range runnables {
+		d := time.Duration(m.UsageLimit-m.Usage) * time.Second
+		vms = append(vms, runningVM{RemainingStr: formatRemaining(d), remaining: d})
 	}
 	if len(vms) == 0 {
 		now := time.Now()
@@ -88,7 +89,7 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 		Common:      getPageCommon(s, r),
 		PathVMSetID: PathVMSetID,
 		VMs:         vms,
-		MaxVMs:      s.vmService.maxNum,
+		MaxVMs:      s.C.VMMaxNum,
 		Body:        vmDocBody,
 	}
 	vmDocTmpl.Execute(w, page)
@@ -114,17 +115,21 @@ func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err erro
 		}
 	}
 
-	if newVM {
-		if !s.vmService.HasSpareCapacity() {
-			return out, errors.Errorf("out of capacity, your transaction is not being used, and can be reused again later")
-		}
-	}
-
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return out, errors.Wrap(err, "")
 	}
 	defer tx.Rollback()
+
+	if newVM {
+		running, err := runnableVMs(ctx, tx)
+		if err != nil {
+			return out, errors.Wrap(err, "")
+		}
+		if len(running) >= s.C.VMMaxNum {
+			return out, errors.Errorf("out of capacity, your transaction is not being used, and can be reused again later")
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, "INSERT INTO payment (method, tx, service, serviceID) VALUES (?, ?, ?, ?)", in.Method, in.PaymentTx, serviceVM, id); err != nil {
 		return out, errors.Wrap(err, "")
@@ -156,16 +161,11 @@ func VMTopup(ctx context.Context, s *Server, in api.VMTopupIn) (out VM, err erro
 	}
 
 	if newVM {
-		started, err := s.vmService.Put(out.ID)
-		if err != nil {
+		if err := s.vms.Put(ctx, out.ID); err != nil {
 			return out, nil
 		}
-		select {
-		case <-ctx.Done():
-		case <-started:
-		}
 	}
-	out.Running = (s.vmService.Get(out.ID) != nil)
+	out.Running = (s.vms.Get(out.ID) > 0)
 
 	return
 }
@@ -174,7 +174,7 @@ func VMInfo(ctx context.Context, s *Server, in api.VMInfoIn) (out VM, err error)
 	if err := s.DB.QueryRowContext(ctx, "SELECT id, usageLimit, usage FROM vm WHERE id=?", in.ID).Scan(&out.ID, &out.UsageLimit, &out.Usage); err != nil {
 		return out, errors.Wrap(err, "")
 	}
-	out.Running = (s.vmService.Get(out.ID) != nil)
+	out.Running = (s.vms.Get(in.ID) > 0)
 	return
 }
 
@@ -219,8 +219,8 @@ func VMLogin(s *Server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	box := s.vmService.Get(id)
-	if box == nil {
+	pid := s.vms.Get(id)
+	if pid <= 0 {
 		var m VM
 		if err := s.DB.QueryRowContext(r.Context(), "SELECT id, usageLimit, usage FROM vm WHERE id=?", id).Scan(&m.ID, &m.UsageLimit, &m.Usage); err != nil {
 			if err == sql.ErrNoRows {
@@ -230,7 +230,7 @@ func VMLogin(s *Server, w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		http.Error(w, fmt.Sprintf("out of capacity %+v", m), http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf("not running %+v", m), http.StatusInternalServerError)
 		return
 	}
 
@@ -251,14 +251,58 @@ func VMLogin(s *Server, w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := vmLogin(ctx, conn, box); err != nil {
+	if err := vmLogin(ctx, conn, pid); err != nil {
 		conn.Close(websocket.StatusInternalError, "")
 		return
 	}
 	conn.Close(websocket.StatusNormalClosure, "")
 }
 
-func vmLogin(parentCtx context.Context, conn *websocket.Conn, box *gvisor.Sandbox) error {
+func vmPaid(ctx context.Context, s *Server, in api.VMTopupIn) (time.Duration, error) {
+	method, received, err := s.payment.Received(ctx, string(in.Method), in.PaymentTx, in.Signature)
+	if err != nil {
+		return -1, errors.Wrap(err, "")
+	}
+	var pricePerHour int64
+	switch method {
+	case api.MethodXMR:
+		pricePerHour = api.VMPriceXMRPicoPerHour
+	case api.MethodETH:
+		pricePerHour = api.VMPriceETHWeiPerHour
+	default:
+		return -1, errors.Errorf("unsupported payment method %q", method)
+	}
+
+	paid := new(big.Int).Mul(received, big.NewInt(int64(time.Hour)))
+	paid.Quo(paid, big.NewInt(pricePerHour))
+	return time.Duration(paid.Int64()), nil
+}
+
+func nextMonday(t time.Time) time.Time {
+	days := (int(time.Monday) - int(t.Weekday()) + 7) % 7
+	if days == 0 {
+		days = 7
+	}
+	return time.Date(t.Year(), t.Month(), t.Day()+days, 0, 0, 0, 0, t.Location())
+}
+
+func formatRemaining(d time.Duration) string {
+	const day = 24 * time.Hour
+	d = max(d, 0).Truncate(time.Minute)
+	days := int(d / day)
+	h := int((d % day) / time.Hour)
+	m := int((d % time.Hour) / time.Minute)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh %dm", days, h, m)
+	case h > 0:
+		return fmt.Sprintf("%dh %dm", h, m)
+	default:
+		return fmt.Sprintf("%dm", m)
+	}
+}
+
+func vmLogin(parentCtx context.Context, conn *websocket.Conn, pid int) error {
 	ptm, pts, err := pseudoterminal.Open()
 	if err != nil {
 		return errors.Wrap(err, "")
@@ -300,7 +344,7 @@ func vmLogin(parentCtx context.Context, conn *websocket.Conn, box *gvisor.Sandbo
 	execC := make(chan error, 1)
 	go func() {
 		vmLoginCmd := []string{"/bin/bash", "--login"}
-		execC <- box.Exec(ctx, vmLoginCmd, pts, pts, pts, &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0})
+		execC <- gvisor.Exec(ctx, pid, vmLoginCmd, pts, pts, pts, &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0})
 	}()
 
 	var execErr error
@@ -406,58 +450,55 @@ func v5Status(execErr error) any {
 	return status{Status: "Failure", Message: execErr.Error()}
 }
 
-type vmService struct {
-	sync.RWMutex
-	boxes map[string]*gvisor.Sandbox
-
-	maxNum      int
+type vmNanny struct {
 	cfg         gvisor.Config
 	granularity time.Duration
 
-	db     *sql.DB
+	dir string
+	db  *sql.DB
+
+	// Background goroutines handling.
+	sync.RWMutex
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	m map[string]*vm
+
+	killVMOnClose bool
 }
 
-func newVMService(ctx context.Context, db *sql.DB, maxNum int, cfg gvisor.Config, granularity time.Duration) (*vmService, error) {
+func newVMNanny(ctx context.Context, dir string, db *sql.DB, cfg gvisor.Config, granularity time.Duration, killVMOnClose bool) (*vmNanny, error) {
 	runnables, err := runnableVMs(ctx, db)
 	if err != nil {
 		return nil, errors.Wrap(err, "")
 	}
-	if len(runnables) > maxNum {
-		runnables = runnables[:maxNum]
-	}
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
-	v := &vmService{
-		boxes:       make(map[string]*gvisor.Sandbox),
-		maxNum:      maxNum,
-		cfg:         cfg,
-		granularity: granularity,
-		db:          db,
-		ctx:         serviceCtx,
-		cancel:      serviceCancel,
+	v := &vmNanny{
+		cfg:           cfg,
+		granularity:   granularity,
+		dir:           dir,
+		db:            db,
+		ctx:           serviceCtx,
+		cancel:        serviceCancel,
+		m:             make(map[string]*vm),
+		killVMOnClose: killVMOnClose,
 	}
+
+	v.wg.Go(v.moveOldVMsLoop)
+
 	for _, m := range runnables {
-		started, err := v.Put(m.ID)
-		if err != nil {
+		if err := v.Put(ctx, m.ID); err != nil {
 			v.Close()
 			return nil, errors.Wrap(err, "")
-		}
-		select {
-		case <-ctx.Done():
-			v.Close()
-			return nil, errors.Wrap(ctx.Err(), "")
-		case <-started:
 		}
 	}
 
 	return v, nil
 }
 
-// Close stops all sandboxes, and waits for their final usage to be recorded.
-func (v *vmService) Close() error {
+func (v *vmNanny) Close() {
 	// Ensure no future v.wg.Add calls are possible before we call wg.Wait.
 	// This is achieved by setting v.ctx.Err within a mutex.Lock, since
 	// wg.Add is called only in Put, which also checks v.ctx.Err.
@@ -466,113 +507,301 @@ func (v *vmService) Close() error {
 	v.Unlock()
 
 	v.wg.Wait()
+}
+
+func (v *vmNanny) Put(ctx context.Context, id string) error {
+	firstStart := make(chan struct{})
+
+	err := func() error {
+		v.Lock()
+		defer v.Unlock()
+
+		if err := v.ctx.Err(); err != nil {
+			return errors.Wrap(err, "")
+		}
+		if _, ok := v.m[id]; ok {
+			return errors.Errorf("vm already running")
+		}
+		v.m[id] = &vm{runscPid: -1}
+		v.wg.Go(func() {
+			v.care(id, firstStart)
+			v.Delete(id)
+		})
+		return nil
+	}()
+	if err != nil {
+		return errors.Wrap(err, "")
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-firstStart:
+	}
+
 	return nil
 }
 
-func (v *vmService) HasSpareCapacity() bool {
-	v.RLock()
-	l := len(v.boxes)
-	v.RUnlock()
-	return l < v.maxNum
+func (v *vmNanny) Get(id string) int {
+	p := v.get(id)
+	if p == nil {
+		return -1
+	}
+	return p.runscPid
 }
 
-func (v *vmService) List() []string {
+func (v *vmNanny) get(id string) *vm {
 	v.RLock()
-	ids := slices.Collect(maps.Keys(v.boxes))
+	p := v.m[id]
 	v.RUnlock()
-	return ids
+	return p
 }
 
-func (v *vmService) Put(id string) (<-chan struct{}, error) {
+func (v *vmNanny) set(id string, p *vm) {
+	if p == nil {
+		return
+	}
 	v.Lock()
-	defer v.Unlock()
-
-	if v.ctx.Err() != nil {
-		return nil, errors.Wrap(v.ctx.Err(), "")
-	}
-	if len(v.boxes) >= v.maxNum {
-		return nil, errors.Errorf("no capacity")
-	}
-
-	// Insert a placeholder so that len(v.boxes) reflects true the number of
-	// currently running sandboxes.
-	v.boxes[id] = nil
-	started := make(chan struct{})
-	v.wg.Add(1)
-	go func() {
-		defer v.wg.Done()
-		v.runSandbox(id, v.cfg, started)
-	}()
-
-	return started, nil
+	v.m[id] = p
+	v.Unlock()
 }
 
-func (v *vmService) Get(id string) *gvisor.Sandbox {
-	v.RLock()
-	box := v.boxes[id]
-	v.RUnlock()
-	return box
+func (v *vmNanny) Delete(id string) {
+	v.Lock()
+	delete(v.m, id)
+	v.Unlock()
 }
 
-func (v *vmService) runSandbox(id string, cfg gvisor.Config, started chan<- struct{}) {
-	defer func() {
-		v.Lock()
-		if box := v.boxes[id]; box != nil {
-			box.Close()
-		}
-		delete(v.boxes, id)
-		v.Unlock()
-	}()
+func (v *vmNanny) care(id string, firstStart chan<- struct{}) {
+	dir := filepath.Join(v.dir, id)
+	vmCtx := context.Background()
+	if v.killVMOnClose {
+		vmCtx = v.ctx
+	}
 
 	for {
-		var box *gvisor.Sandbox
-		var err error
-		retryMust(v.ctx, func() error {
-			box, err = gvisor.NewSandbox(v.ctx, cfg)
-			if err != nil {
-				log.Printf("NewSandbox %s: %+v", id, err)
-			}
-			return err
-		})
-		if v.ctx.Err() != nil {
-			return
-		}
-		v.Lock()
-		v.boxes[id] = box
-		v.Unlock()
-		if started != nil { // notify call on the first start.
-			close(started)
-			started = nil
-		}
-
-	UsageLoop:
-		for {
-			var remaining time.Duration
+		// Find process.
+		if v.get(id).runscPid <= 0 {
 			retryMust(v.ctx, func() error {
-				remaining, err = remainingTime(v.ctx, v.db, id)
+				p, err := findOrStartRunsc(v.ctx, vmCtx, dir, v.cfg)
+				v.set(id, p)
 				return err
 			})
 			if v.ctx.Err() != nil {
 				return
 			}
-			if remaining < 0 {
-				return
-			}
-
-			sleepT := min(remaining+time.Second, v.granularity)
-			startT := time.Now()
-			select {
-			case <-v.ctx.Done():
-				updateUsage(v.db, id, startT)
-				return
-			case <-box.Done():
-				updateUsage(v.db, id, startT)
-				break UsageLoop
-			case <-time.After(sleepT):
-				updateUsage(v.db, id, startT)
+			if firstStart != nil {
+				close(firstStart)
+				firstStart = nil
 			}
 		}
+
+		// Find remaining time.
+		var remaining time.Duration
+		var err error
+		retryMust(v.ctx, func() error {
+			remaining, err = remainingTime(v.ctx, v.db, id)
+			return err
+		})
+		if v.ctx.Err() != nil {
+			return
+		}
+		if remaining < 0 {
+			retryMust(v.ctx, func() error { return v.get(id).kill() })
+			retryMust(v.ctx, func() error { return os.RemoveAll(dir) })
+			v.set(id, &vm{runscPid: -1})
+			return
+		}
+		sleepT := min(remaining+time.Second, v.granularity)
+
+		// Sleep for sleepT, or when runsc exits.
+		startT := time.Now()
+		retryMust(v.ctx, func() error {
+			pidCtx, cancel := context.WithTimeout(v.ctx, sleepT)
+			defer cancel()
+			err := <-util.PidExitChan(pidCtx, v.get(id).pid())
+			if pidCtx.Err() != nil {
+				return nil
+			}
+
+			if err == nil {
+				v.get(id).wait()
+				retryMust(v.ctx, func() error { return os.RemoveAll(dir) })
+				v.set(id, &vm{runscPid: -1})
+			}
+			return err
+		})
+
+		// Update usage.
+		var updated bool
+		retryMust(v.ctx, func() error {
+			err = updateUsage(v.db, id, startT)
+			updated = (err == nil)
+			return err
+		})
+		if !updated {
+			updateUsage(v.db, id, startT)
+		}
 	}
+}
+
+func (v *vmNanny) moveOldVMsLoop() {
+	for {
+		moveOldVMs(v.ctx, v.db)
+
+		select {
+		case <-v.ctx.Done():
+			return
+		case <-time.After(24 * time.Hour):
+		}
+	}
+}
+
+type vm struct {
+	runscPid int
+	cmd      *exec.Cmd
+}
+
+func (p *vm) pid() int {
+	if p.cmd != nil {
+		return p.cmd.Process.Pid
+	}
+	return p.runscPid
+}
+
+func (p *vm) kill() error {
+	if p.cmd != nil {
+		if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return errors.Wrap(err, "")
+		}
+		p.cmd.Wait()
+		return nil
+	}
+
+	if err := syscall.Kill(p.runscPid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return errors.Wrap(err, "")
+	}
+	return nil
+}
+
+func (p *vm) wait() error {
+	if p.cmd != nil {
+		return p.cmd.Wait()
+	}
+	return nil
+}
+
+func findOrStartRunsc(ctx, vmCtx context.Context, dir string, cfg gvisor.Config) (*vm, error) {
+	pid, err := findRunsc(ctx, dir)
+	if err == nil {
+		return &vm{runscPid: pid}, nil
+	}
+	if !errors.Is(err, errRunscNotFound) {
+		return nil, errors.Wrap(err, "")
+	}
+
+	cmd, err := startRunsc(ctx, vmCtx, dir, cfg)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+
+	runscPid := -1
+	retryMust(ctx, func() error {
+		exited, err := util.PidExited(cmd.Process.Pid)
+		if err != nil {
+			return errors.Wrap(err, "")
+		}
+		if exited {
+			return nil
+		}
+		runscPid, err = findRunsc(ctx, dir)
+		return err
+	})
+
+	return &vm{runscPid: runscPid, cmd: cmd}, nil
+}
+
+func startRunsc(ctx, vmCtx context.Context, idDir string, cfg gvisor.Config) (*exec.Cmd, error) {
+	cid := time.Now().Format("20060102150405") + "_" + util.RandStr()
+	dir := filepath.Join(idDir, cid)
+
+	poststart, err := gvisor.NewPoststartListener(dir)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+	defer poststart.Close()
+
+	args, _, err := gvisor.MakeArgs(dir, cfg, poststart.Socket(), true)
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+
+	cmd := exec.CommandContext(vmCtx, args[0], args[1:]...)
+	// Block terminal signals such as Ctrl-C from reaching VMs.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Wrap(err, strings.Join(cmd.Args, " "))
+	}
+
+	// Wait for the poststart hook.
+	listenCtx, cancelListen := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelListen()
+	go func() {
+		<-util.PidExitChan(listenCtx, cmd.Process.Pid)
+		cancelListen()
+	}()
+	if err := poststart.Listen(listenCtx); err != nil {
+		cmd.Process.Kill()
+		waitErr := cmd.Wait()
+		os.RemoveAll(dir)
+		return nil, errors.Wrap(err, fmt.Sprintf("%+v", waitErr))
+	}
+
+	return cmd, nil
+}
+
+var errRunscNotFound = errors.Errorf("runsc not found")
+
+func findRunsc(ctx context.Context, idDir string) (int, error) {
+	pids, err := findAllRunsc(ctx, idDir)
+	if err != nil {
+		return -1, errors.Wrap(err, "")
+	}
+	if len(pids) == 0 {
+		return -1, errRunscNotFound
+	}
+	// Kill all but the newest, so that only one sandbox runs.
+	last := len(pids) - 1
+	for _, pid := range pids[:last] {
+		if err := (&vm{runscPid: pid}).kill(); err != nil {
+			return -1, errors.Wrap(err, "")
+		}
+	}
+	return pids[last], nil
+}
+
+func findAllRunsc(ctx context.Context, idDir string) ([]int, error) {
+	out, err := exec.CommandContext(ctx, "ps", "x", "--sort=start_time", "-o", "pid=").Output()
+	if err != nil {
+		return nil, errors.Wrap(err, "")
+	}
+
+	var pids []int
+	for pidStr := range strings.FieldsSeq(string(out)) {
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil {
+			return nil, errors.Wrap(err, pidStr)
+		}
+		// Search for `runsc ... run --bundle idDir/cid/bundle cid`.
+		// This avoids the other possible `runsc exec` processes.
+		// Errors mean pid is not runsc run, or has exited since ps.
+		dir, err := gvisor.RunscDir(pid)
+		if err != nil || filepath.Dir(dir) != idDir {
+			continue
+		}
+		pids = append(pids, pid)
+	}
+	return pids, nil
 }
 
 func updateUsage(db *sql.DB, id string, startT time.Time) error {
@@ -591,13 +820,16 @@ func remainingTime(ctx context.Context, db *sql.DB, id string) (time.Duration, e
 	defer cancel()
 	var m VM
 	if err := db.QueryRowContext(ctx, "SELECT id, usageLimit, usage FROM vm WHERE id=?", id).Scan(&m.ID, &m.UsageLimit, &m.Usage); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return -1, nil
+		}
 		return 0, errors.Wrap(err, "")
 	}
 	remaining := time.Duration(m.UsageLimit-m.Usage) * time.Second
 	return remaining, nil
 }
 
-func runnableVMs(ctx context.Context, db *sql.DB) ([]VM, error) {
+func runnableVMs(ctx context.Context, db DB) ([]VM, error) {
 	rows, err := db.QueryContext(ctx, "SELECT id, usageLimit, usage, createAt FROM vm WHERE usageLimit > usage")
 	if err != nil {
 		return nil, errors.Wrap(err, "")
@@ -620,7 +852,7 @@ func runnableVMs(ctx context.Context, db *sql.DB) ([]VM, error) {
 	return vms, nil
 }
 
-func retryMust(ctx context.Context, f func() error) error {
+func retryMust(ctx context.Context, f func() error) {
 	backoff := wait.Backoff{
 		Duration: time.Second,
 		Factor:   2,
@@ -628,52 +860,54 @@ func retryMust(ctx context.Context, f func() error) error {
 		Steps:    math.MaxInt,
 		Cap:      time.Minute,
 	}
-	condition := func(ctx context.Context) (bool, error) {
-		return f() == nil, nil
-	}
-	return wait.ExponentialBackoffWithContext(ctx, backoff, condition)
-}
 
-func formatRemaining(d time.Duration) string {
-	const day = 24 * time.Hour
-	d = max(d, 0).Truncate(time.Minute)
-	days := int(d / day)
-	h := int((d % day) / time.Hour)
-	m := int((d % time.Hour) / time.Minute)
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd %dh %dm", days, h, m)
-	case h > 0:
-		return fmt.Sprintf("%dh %dm", h, m)
-	default:
-		return fmt.Sprintf("%dm", m)
+	var done bool
+	for !done && ctx.Err() == nil {
+		condition := func(ctx context.Context) (bool, error) {
+			done = (f() == nil)
+			return done, nil
+		}
+		wait.ExponentialBackoffWithContext(ctx, backoff, condition)
 	}
 }
 
-func nextMonday(t time.Time) time.Time {
-	days := (int(time.Monday) - int(t.Weekday()) + 7) % 7
-	if days == 0 {
-		days = 7
-	}
-	return time.Date(t.Year(), t.Month(), t.Day()+days, 0, 0, 0, 0, t.Location())
-}
+func moveOldVMs(ctx context.Context, db DB) error {
+	cutoff := time.Now().Add(-7 * 24 * time.Hour).Unix()
 
-func vmPaid(ctx context.Context, s *Server, in api.VMTopupIn) (time.Duration, error) {
-	method, received, err := s.payment.Received(ctx, string(in.Method), in.PaymentTx, in.Signature)
+	// Read IDs of old VMs.
+	ids, err := func() ([]string, error) {
+		rows, err := db.QueryContext(ctx, "SELECT id FROM vm WHERE usage >= usageLimit AND createAt+usage < ?", cutoff)
+		if err != nil {
+			return nil, errors.Wrap(err, "")
+		}
+		defer rows.Close()
+
+		ids := make([]string, 0)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, errors.Wrap(err, "")
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, errors.Wrap(err, "")
+		}
+		return ids, nil
+	}()
 	if err != nil {
-		return -1, errors.Wrap(err, "")
-	}
-	var pricePerHour int64
-	switch method {
-	case api.MethodXMR:
-		pricePerHour = api.VMPriceXMRPicoPerHour
-	case api.MethodETH:
-		pricePerHour = api.VMPriceETHWeiPerHour
-	default:
-		return -1, errors.Errorf("unsupported payment method %q", method)
+		return errors.Wrap(err, "")
 	}
 
-	paid := new(big.Int).Mul(received, big.NewInt(int64(time.Hour)))
-	paid.Quo(paid, big.NewInt(pricePerHour))
-	return time.Duration(paid.Int64()), nil
+	// Move old VMs.
+	for _, id := range ids {
+		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO old_vm (id, usageLimit, usage, createAt)
+			SELECT id, usageLimit, usage, createAt FROM vm WHERE id=?`, id); err != nil {
+			return errors.Wrap(err, id)
+		}
+		if _, err := db.ExecContext(ctx, "DELETE FROM vm WHERE id=?", id); err != nil {
+			return errors.Wrap(err, id)
+		}
+	}
+	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/fumin/jiami/api"
@@ -62,6 +63,12 @@ CREATE TABLE IF NOT EXISTS vm (
 	usage INTEGER NOT NULL,
 	createAt INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS old_vm (
+	id TEXT PRIMARY KEY,
+	usageLimit INTEGER NOT NULL,
+	usage INTEGER NOT NULL,
+	createAt INTEGER NOT NULL
+) STRICT;
 `
 
 //go:embed static
@@ -74,7 +81,7 @@ type Server struct {
 	payment *payment.Processor
 
 	auth        *auth.Authorizer
-	vmService   *vmService
+	vms         *vmNanny
 	proxyDialer net.Dialer
 	vouchers    *voucherDealer
 
@@ -86,7 +93,7 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 	s := &Server{C: cfg}
 
 	// Setup data folder.
-	if err := os.MkdirAll(cfg.Root, 0700); err != nil {
+	if err := os.MkdirAll(s.C.Root, 0700); err != nil {
 		return nil, errors.Wrap(err, "")
 	}
 	var err error
@@ -107,9 +114,10 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 	s.auth = auth.NewAuthorizer()
 	s.vouchers = newVoucherDealer()
 	s.proxyDialer = publicdialer.NewPublicDialer()
+	vmDir := filepath.Join(s.C.Root, "vm")
 	vmCfg := gvisor.DefaultConfig(s.C.VMRoot)
 	vmCfg.MemoryMax = s.C.VMRam
-	s.vmService, err = newVMService(ctx, s.DB, s.C.VMMaxNum, vmCfg, s.C.VMUsageGranularity)
+	s.vms, err = newVMNanny(ctx, vmDir, s.DB, vmCfg, s.C.VMUsageGranularity, s.C.VMKillOnClose)
 	if err != nil {
 		return nil, errors.Wrap(err, "")
 	}
@@ -151,7 +159,7 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 }
 
 func (s *Server) Close() error {
-	s.vmService.Close()
+	s.vms.Close()
 	s.vouchers.Close()
 	s.DB.Close()
 	s.payment.Close()
@@ -190,7 +198,7 @@ func mustRenderMarkdown(src []byte) template.HTML {
 
 func openDB(ctx context.Context, sqliteURI string) (*sql.DB, error) {
 	connInitFunc := func(ctx context.Context, conn driver.ConnPrepareContext) error {
-		return sqlite.ExecScript(conn.(sqlite.SQLConn), `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA encoding="UTF-8";`)
+		return sqlite.ExecScript(conn.(sqlite.SQLConn), `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA encoding="UTF-8";`)
 	}
 	db := sql.OpenDB(sqlite.Connector(sqliteURI, connInitFunc, nil))
 	if err := db.Ping(); err != nil {

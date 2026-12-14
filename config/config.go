@@ -29,6 +29,7 @@ type Config struct {
 	VMRam              uint64
 	VMMaxNum           int
 	VMUsageGranularity time.Duration
+	VMKillOnClose      bool
 }
 
 func Prod() (Config, error) {
@@ -60,7 +61,11 @@ func Prod() (Config, error) {
 }
 
 func Dev() (Config, error) {
-	const root = "../data"
+	// runsc needs absolute paths.
+	root, err := filepath.Abs("../data")
+	if err != nil {
+		return Config{}, errors.Wrap(err, "")
+	}
 	secret, err := readSecret(filepath.Join(root, "secret"))
 	if err != nil {
 		return Config{}, errors.Wrap(err, "")

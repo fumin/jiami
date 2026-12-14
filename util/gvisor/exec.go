@@ -7,92 +7,35 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/pkg/errors"
 )
 
-// Sandbox is a running gVisor sandbox in which commands can be executed.
-// Commands executed by Exec share the same filesystem, processes and network.
-type Sandbox struct {
-	id    string
-	state string
-	// runscPid is the host PID of the `runsc run` process.
-	// Its user and PID namespaces are the ones runsc expects to be run in.
-	runscPid int
-
-	cancel context.CancelFunc
-	done   chan struct{}
-	runErr error
-}
-
-// NewSandbox starts a sandbox and returns once commands can be executed in it.
-// The sandbox is stopped when ctx is done, or when Close is called.
-func NewSandbox(ctx context.Context, cfg Config) (*Sandbox, error) {
-	// Start runsc in the background.
-	sandboxCtx, sandboxCancel := context.WithCancel(ctx)
-	s := &Sandbox{cancel: sandboxCancel, done: make(chan struct{})}
-	started := make(chan struct{})
-	go func() {
-		defer func() {
-			sandboxCancel()
-			close(s.done)
-		}()
-		s.runErr = run(sandboxCtx, cfg, func(id, state string, runscPid int) {
-			s.id, s.state, s.runscPid = id, state, runscPid
-			close(started)
-		})
-	}()
-
-	// Wait till runsc's poststart hook confirmed the container has started.
-	poststartTimeoutCtx, pstoCancel := context.WithTimeout(sandboxCtx, 30*time.Second)
-	defer pstoCancel()
-	select {
-	case <-started:
-	case <-s.done:
-		return nil, errors.Errorf("sandbox exited before starting: %+v", s.runErr)
-	case <-poststartTimeoutCtx.Done():
-		s.cancel()
-		<-s.done
-		if s.runErr != nil {
-			return nil, errors.Errorf("sandbox exited before starting: %+v", s.runErr)
-		}
-		return nil, errors.Wrap(poststartTimeoutCtx.Err(), "sandbox not started")
+func Exec(ctx context.Context, runscPid int, args []string, stdin io.Reader, stdout, stderr io.Writer, attr *syscall.SysProcAttr) error {
+	dir, err := RunscDir(runscPid)
+	if err != nil {
+		return errors.Wrap(err, "")
 	}
-	return s, nil
-}
+	id := filepath.Base(dir)
 
-// Close stops the sandbox.
-func (s *Sandbox) Close() error {
-	s.cancel()
-	<-s.done
-	if s.runErr != nil {
-		return errors.Wrap(s.runErr, "")
-	}
-	return nil
-}
-
-// Done returns a channel that is closed when the sandbox exits.
-func (s *Sandbox) Done() <-chan struct{} {
-	return s.done
-}
-
-// Exec runs a command in the sandbox.
-func (s *Sandbox) Exec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, attr *syscall.SysProcAttr) error {
 	// Create cmdCtx, the context runsc uses.
 	// cmdCtx waits on ctx, and upon ctx.Done cleans up gVisor processes.
 	runscExitedCtx, notifyRunscExited := context.WithCancelCause(context.Background())
 	defer notifyRunscExited(nil)
-	pidReader, err := newInternalPidReader(filepath.Dir(s.state))
+	pidReader, err := newInternalPidReader(dir)
 	if err != nil {
 		return errors.Wrap(err, "")
 	}
 	defer pidReader.Close()
-	cmdCtx, cleanupDone := newCmdCtx(ctx, runscExitedCtx, s.killInternalProc, pidReader.PidChan)
+	cmdCtx, cleanupDone := newCmdCtx(ctx, runscExitedCtx, func(ctx context.Context, internalPid int, sig string) error {
+		return killInternalProc(ctx, dir, runscPid, internalPid, sig)
+	}, pidReader.PidChan)
 
 	// Create runsc command.
-	runscArgs := s.subCommand(append([]string{"exec", "--internal-pid-file", pidReader.Path(), s.id}, args...)...)
+	runscArgs := subCommand(dir, runscPid, append([]string{"exec", "--internal-pid-file", pidReader.Path(), id}, args...)...)
 	if attr != nil && attr.Setctty {
 		// When the caller sets the controlling terminal, it likely
 		// means the internal gVisor process is a terminal.
@@ -156,17 +99,16 @@ func (s *Sandbox) Exec(ctx context.Context, args []string, stdin io.Reader, stdo
 	return nil
 }
 
-// subCommand returns a command that runs runsc in the sandbox's user and PID namespaces.
-func (s *Sandbox) subCommand(args ...string) []string {
+func subCommand(dir string, runscPid int, args ...string) []string {
 	nsArgs := []string{
-		nsenterBin, "-t", strconv.Itoa(s.runscPid), "--user", "--pid", "--preserve-credentials",
+		nsenterBin, "-t", strconv.Itoa(runscPid), "--user", "--pid", "--preserve-credentials",
 		setprivBin, "--pdeathsig", "KILL", "--",
-		runscBin, "--root", s.state}
+		runscBin, "--root", statePath(dir)}
 	return append(nsArgs, args...)
 }
 
-func (s *Sandbox) killInternalProc(ctx context.Context, pid int, sig string) error {
-	args := s.subCommand("kill", "--pid", strconv.Itoa(pid), s.id, sig)
+func killInternalProc(ctx context.Context, dir string, runscPid int, pid int, sig string) error {
+	args := subCommand(dir, runscPid, "kill", "--pid", strconv.Itoa(pid), filepath.Base(dir), sig)
 	if out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
 		return errors.Wrapf(err, "runsc kill %s: %s", sig, out)
 	}
@@ -230,4 +172,25 @@ func isSignaled(cmd *exec.Cmd) bool {
 		return false
 	}
 	return ws.Signaled()
+}
+
+// RunscDir returns the sandbox directory of pid, which must be a `runsc run` process.
+func RunscDir(pid int) (string, error) {
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return "", errors.Wrap(err, "")
+	}
+	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+
+	// Match `runsc ... run --bundle id/bundle id`.
+	n := len(args)
+	if !(n >= 5 && args[0] == runscBin && args[n-4] == "run" && args[n-3] == "--bundle") {
+		return "", errors.Errorf("pid %d is not runsc run: %q", pid, args)
+	}
+	bundle, id := args[n-2], args[n-1]
+	dir := filepath.Dir(bundle)
+	if !(filepath.Base(bundle) == "bundle" && filepath.Base(dir) == id) {
+		return "", errors.Errorf("pid %d has unexpected bundle: %q", pid, args)
+	}
+	return dir, nil
 }

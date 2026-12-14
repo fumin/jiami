@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"math/big"
 	"net/http"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -205,6 +208,139 @@ func TestVMLogin(t *testing.T) {
 	}
 }
 
+func TestRestartCrashedVM(t *testing.T) {
+	t.Parallel()
+	id := util.RandStr()
+	b := newBackend(t, func(ctx context.Context, db *sql.DB) error {
+		_, err := db.ExecContext(ctx, "INSERT INTO vm (id, usageLimit, usage, createAt) VALUES (?, ?, ?, ?)", id, int(time.Hour.Seconds()), 0, time.Now().Unix())
+		return errors.Wrap(err, "")
+	})
+	t.Cleanup(b.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// The VM is started by NewServer.
+	old := b.s.vms.Get(id)
+	if old <= 0 {
+		t.Fatalf("vm not started: %d", old)
+	}
+
+	// Crash the VM, so that it exits with a non-zero status.
+	if err := syscall.Kill(old, syscall.SIGKILL); err != nil {
+		t.Fatalf("%+v", err)
+	}
+
+	// Check that a new VM is started.
+	for {
+		if pid := b.s.vms.Get(id); pid > 0 && pid != old {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("vm not restarted")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func TestStartRunscFailure(t *testing.T) {
+	t.Parallel()
+	b := newBackend(t, nil)
+	t.Cleanup(b.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// Create sandbox config that fails before the poststart hook.
+	cfg := b.s.vms.cfg
+	cfg.Root = filepath.Join(t.TempDir(), "nonexistent")
+
+	// Check startRunsc fails immediately.
+	start := time.Now()
+	cmd, err := startRunsc(ctx, ctx, filepath.Join(t.TempDir(), "vm"), cfg)
+	if err == nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		t.Fatalf("expected error")
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("took %v, want prompt return: %+v", took, err)
+	}
+}
+
+func TestMoveOldVMs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := openDB(ctx, "file:/"+t.Name()+"?vfs=memdb")
+	if err != nil {
+		t.Fatalf("%+v", err)
+	}
+	defer db.Close()
+
+	now := time.Now()
+	old := now.Add(-8 * 24 * time.Hour).Unix()
+	recent := now.Add(-6 * 24 * time.Hour).Unix()
+	vms := []struct {
+		id         string
+		usageLimit int
+		usage      int
+		createAt   int64
+	}{
+		{"oldEnded", 10, 11, old},
+		{"oldExact", 10, 10, old},
+		{"oldEndedRecently", 10, 7 * 24 * 3600, old}, // created long ago, but ran until a day ago
+		{"oldRunning", 10, 5, old},
+		{"recentEnded", 10, 11, recent},
+	}
+	for _, m := range vms {
+		if _, err := db.ExecContext(ctx, "INSERT INTO vm (id, usageLimit, usage, createAt) VALUES (?, ?, ?, ?)", m.id, m.usageLimit, m.usage, m.createAt); err != nil {
+			t.Fatalf("%+v", err)
+		}
+	}
+
+	ids := func(table string) []string {
+		rows, err := db.QueryContext(ctx, "SELECT id FROM "+table+" ORDER BY id")
+		if err != nil {
+			t.Fatalf("%+v", err)
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatalf("%+v", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("%+v", err)
+		}
+		return ids
+	}
+
+	// Moving twice is the same as moving once.
+	for range 2 {
+		if err := moveOldVMs(ctx, db); err != nil {
+			t.Fatalf("%+v", err)
+		}
+		if got, want := ids("vm"), []string{"oldEndedRecently", "oldRunning", "recentEnded"}; !slices.Equal(got, want) {
+			t.Errorf("vm got %q, want %q", got, want)
+		}
+		if got, want := ids("old_vm"), []string{"oldEnded", "oldExact"}; !slices.Equal(got, want) {
+			t.Errorf("old_vm got %q, want %q", got, want)
+		}
+	}
+
+	// The moved VM keeps its values.
+	var usageLimit, usage int
+	var createAt int64
+	if err := db.QueryRowContext(ctx, "SELECT usageLimit, usage, createAt FROM old_vm WHERE id=?", "oldEnded").Scan(&usageLimit, &usage, &createAt); err != nil {
+		t.Fatalf("%+v", err)
+	}
+	if usageLimit != 10 || usage != 11 || createAt != old {
+		t.Errorf("got %d %d %d", usageLimit, usage, createAt)
+	}
+}
+
 func insertVM(ctx context.Context, db *sql.DB) error {
 	usageLimit := time.Hour
 	if _, err := db.ExecContext(ctx, "INSERT INTO vm (id, usageLimit, usage, createAt) VALUES (?, ?, ?, ?)", util.RandStr(), int(usageLimit.Seconds()), 0, time.Now().Unix()); err != nil {
@@ -268,12 +404,7 @@ var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
 // This excludes the terminal echoing the command that printed want, such as "$ echo want".
 func hasLine(output, want string) bool {
 	output = ansiEscape.ReplaceAllString(output, "")
-	for _, line := range strings.FieldsFunc(output, func(r rune) bool { return r == '\r' || r == '\n' }) {
-		if line == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.FieldsFunc(output, func(r rune) bool { return r == '\r' || r == '\n' }), want)
 }
 
 // vmDialOptions returns the options for dialing /VMLogin, which takes the VM ID as a Bearer token.

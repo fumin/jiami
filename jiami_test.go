@@ -66,6 +66,7 @@ func newBackend(t *testing.T, fixtures func(context.Context, *sql.DB) error) *ba
 		VMRam:              64 << 20,
 		VMMaxNum:           2,
 		VMUsageGranularity: 100 * time.Millisecond,
+		VMKillOnClose:      true,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -45,7 +45,9 @@ func mainWithErr() error {
 	// Start server.
 	stopCtx, revertSignalHandling := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer revertSignalHandling()
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-stopCtx.Done()
 		revertSignalHandling()
 
@@ -59,6 +61,7 @@ func mainWithErr() error {
 	if err := s.Server.ListenAndServe(); err != http.ErrServerClosed {
 		return errors.Wrap(err, "")
 	}
+	<-shutdownDone
 
 	return nil
 }
