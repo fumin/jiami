@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	texttemplate "text/template"
 	"time"
 
 	"github.com/fumin/jiami/api"
+	"github.com/fumin/jiami/config"
 	"github.com/fumin/jiami/util"
 	"github.com/pkg/errors"
 )
@@ -184,16 +186,22 @@ var proxyDocHTML string
 var proxyDocTmpl = template.Must(commonTmpl().Parse(proxyDocHTML))
 
 //go:embed tmpl/proxydoc/proxydoc.md
-var proxyDocMD []byte
-var proxyDocBody = mustRenderMarkdown(proxyDocMD)
+var proxyDocMD string
+var proxyDocMDTmpl = texttemplate.Must(texttemplate.New("proxydoc.md").Parse(proxyDocMD))
 
 func ProxyDoc(s *Server, w http.ResponseWriter, r *http.Request) {
+	body, err := renderMarkdown(proxyDocMDTmpl, struct{ Scheme, Host, Onion string }{Scheme: getScheme(r.Host), Host: r.Host, Onion: config.Onion})
+	if err != nil {
+		http.Error(w, fmt.Sprintf("%+v", err), http.StatusInternalServerError)
+		return
+	}
+
 	page := struct {
 		Common pageCommon
 		Body   template.HTML
 	}{
 		Common: getPageCommon(s, r),
-		Body:   proxyDocBody,
+		Body:   body,
 	}
 	proxyDocTmpl.Execute(w, page)
 }

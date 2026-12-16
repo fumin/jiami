@@ -10,6 +10,8 @@ import (
 	"github.com/pkg/errors"
 )
 
+const Onion = "fnhgjn2uta55vmpgsvquatn6daar7ppjke6viqoerbff5ifibgd6o4qd.onion"
+
 type Secret struct {
 	Password util.Secret[string]
 }

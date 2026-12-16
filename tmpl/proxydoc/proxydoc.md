@@ -29,7 +29,7 @@ In this example, `fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf
 #### Top up using `txID`, and get a `sessionID`.
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000000,"Usage":0}}
 ```
@@ -50,7 +50,7 @@ As shown in the screenshot below, enter the following information:
 
 * Title: pick any name you like, we use `jiami` in this example
 * Type: `HTTPS`, this is very important, do *not* leave it as HTTP (without the trailing S)
-* Hostname: `jiami.taila34f84.ts.net`
+* Hostname: `{{.Host}}`
 * Port: `443`
 * Username: your `sessionID` in the above step
 * Password: leave it blank or put in anything you want, it does not matter
@@ -77,7 +77,7 @@ Moreover, the target website you want to visit is `https://example.com`.
 The below command will fetch the target website through the proxy:
 
 ```
-curl -x https://DLUK4hzyeuW4:@jiami.taila34f84.ts.net:443 https://example.com
+curl -x {{.Scheme}}://DLUK4hzyeuW4:@{{.Host}} https://example.com
 ```
 
 ### Querying your current usage
@@ -85,7 +85,7 @@ curl -x https://DLUK4hzyeuW4:@jiami.taila34f84.ts.net:443 https://example.com
 Assuming your session ID is `DLUK4hzyeuW4`, run the below command:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyUsage","params":{"SessionID":"DLUK4hzyeuW4"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyUsage","params":{"SessionID":"DLUK4hzyeuW4"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000,"Usage":999999}}
 ```
@@ -98,7 +98,7 @@ You are close to your limit, so it is recommended you top up your current sessio
 Assuming your session ID is `DLUK4hzyeuW4`, run the below command:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","SessionID":"DLUK4hzyeuW4"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","SessionID":"DLUK4hzyeuW4"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1001000000,"Usage":999999}}
 ```
@@ -116,7 +116,7 @@ When your usage exceeds your usage limit, the proxy responds with `407 Proxy Aut
 
 Yes, all services and APIs can be accessed through our Tor address:
 
-<http://fnhgjn2uta55vmpgsvquatn6daar7ppjke6viqoerbff5ifibgd6o4qd.onion>
+<http://{{.Onion}}>
 
 ### Are there free trials?
 
@@ -142,7 +142,7 @@ To check that your software signs the way our server expects, sign the above `tx
 Top up with the `txID` and signature:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"ProxyTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
 # Output:
 # {"result":{"ID":"DLUK4hzyeuW4","UsageLimit":1000000000,"Usage":0}}
 ```

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	texttemplate "text/template"
 	"time"
 
 	"github.com/coder/websocket"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/fumin/jiami/api"
 	"github.com/fumin/jiami/auth"
+	"github.com/fumin/jiami/config"
 	"github.com/fumin/jiami/util"
 	"github.com/fumin/jiami/util/gvisor"
 	"github.com/fumin/jiami/util/pseudoterminal"
@@ -52,8 +54,8 @@ var vmDocHTML string
 var vmDocTmpl = template.Must(commonTmpl().Parse(vmDocHTML))
 
 //go:embed tmpl/vmdoc/vmdoc.md
-var vmDocMD []byte
-var vmDocBody = mustRenderMarkdown(vmDocMD)
+var vmDocMD string
+var vmDocMDTmpl = texttemplate.Must(texttemplate.New("vmdoc.md").Parse(vmDocMD))
 
 func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 	type runningVM struct {
@@ -79,6 +81,12 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 	}
 	slices.SortFunc(vms, func(a, b runningVM) int { return cmp.Compare(a.remaining, b.remaining) })
 
+	body, err := renderMarkdown(vmDocMDTmpl, struct{ Scheme, Host, Onion string }{Scheme: getScheme(r.Host), Host: r.Host, Onion: config.Onion})
+	if err != nil {
+		http.Error(w, fmt.Sprintf("%+v", err), http.StatusInternalServerError)
+		return
+	}
+
 	page := struct {
 		Common      pageCommon
 		PathVMSetID string
@@ -90,7 +98,7 @@ func VMDoc(s *Server, w http.ResponseWriter, r *http.Request) {
 		PathVMSetID: PathVMSetID,
 		VMs:         vms,
 		MaxVMs:      s.C.VMMaxNum,
-		Body:        vmDocBody,
+		Body:        body,
 	}
 	vmDocTmpl.Execute(w, page)
 }

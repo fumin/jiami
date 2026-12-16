@@ -29,7 +29,7 @@ In this example, `fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf
 #### Top up using `txID`, and get a `machineID`.
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"fccff938e692b596388af29c485c9016ccaedb2bc4a406ec5634e7050a3bcf8a"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":0,"Running":true}}
 ```
@@ -58,7 +58,7 @@ Here we assume you have topped up and your machine ID is `GDA7ZAcY6F7Z`.
 After installing [Go](https://go.dev/) and cloning this project's [repo](https://github.com/fumin/jiami), running the below command would log you in to your machine from your terminal:
 
 ```
-go run cmd/vmclient/main.go -url="https://jiami.taila34f84.ts.net/VMLogin" -id="GDA7ZAcY6F7Z"
+go run cmd/vmclient/main.go -url="{{.Scheme}}://{{.Host}}/VMLogin" -id="GDA7ZAcY6F7Z"
 ```
 
 ### Querying your current usage
@@ -66,7 +66,7 @@ go run cmd/vmclient/main.go -url="https://jiami.taila34f84.ts.net/VMLogin" -id="
 Assuming your `machineID` is `GDA7ZAcY6F7Z`, run the below command:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMInfo","params":{"ID":"GDA7ZAcY6F7Z"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMInfo","params":{"ID":"GDA7ZAcY6F7Z"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":359000,"Running":true}}
 ```
@@ -80,7 +80,7 @@ Make sure to top up before your usage reaches your limit: once it does, your mac
 Assuming your `machineID` is `GDA7ZAcY6F7Z`, run the below command:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","ID":"GDA7ZAcY6F7Z"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"xmr","PaymentTx":"your_new_txID","ID":"GDA7ZAcY6F7Z"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":720000,"Usage":359000,"Running":true}}
 ```
@@ -96,7 +96,7 @@ In this example, paying 0.002 XMR raised your usage limit from `360000` to `7200
 
 Yes, all services and APIs can be accessed through our Tor address:
 
-<http://fnhgjn2uta55vmpgsvquatn6daar7ppjke6viqoerbff5ifibgd6o4qd.onion>
+<http://{{.Onion}}>
 
 This means you can access your machine and run any bash script straight from Tor Browser!
 
@@ -124,7 +124,7 @@ To check that your software signs the way our server expects, sign the above `tx
 Top up with the `txID` and signature:
 
 ```
-curl https://jiami.taila34f84.ts.net/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
+curl {{.Scheme}}://{{.Host}}/json_rpc -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":"0","method":"VMTopup","params":{"Method":"eth","PaymentTx":"0xba6da899291a0e060608c0ed85c7ff2bba9e689e3501d20c8f1507d652e4c8a7","Signature":"0xf5452fda27225cf3a0e77978c7f8b4f4a4496b46138dfb81c76a9d0a82ae38822689106e9802ff215d1822dfb68ba33a12750d2202a5b773f461ec1cb0b23d1f1c"}}'
 # Output:
 # {"result":{"ID":"GDA7ZAcY6F7Z","UsageLimit":360000,"Usage":0,"Running":true}}
 ```

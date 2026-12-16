@@ -1,11 +1,10 @@
-# A user unit: install in ~/.config/systemd/user/ and manage with systemctl --user.
+# Jiami server service.
 #
 # This unit needs lingering, so that the user's systemd instance runs at boot:
 #   sudo loginctl enable-linger ubuntu
 # This is because gVisor runs sandboxes with systemd-run --user.
 
 [Unit]
-Description=jiami
 Requires=monero-wallet-rpc.service
 After=monero-wallet-rpc.service
 

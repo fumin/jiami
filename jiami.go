@@ -6,12 +6,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"embed"
-	"fmt"
 	"html/template"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	texttemplate "text/template"
 	"time"
 
 	"github.com/fumin/jiami/api"
@@ -141,6 +142,9 @@ func NewServer(ctx context.Context, cfg config.Config) (*Server, error) {
 	})
 	handleAdmin(s)
 	s.ServeMux.Handle("/static/", http.FileServer(http.FS(staticFS)))
+	s.ServeMux.HandleFunc("/pgp.txt", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, staticFS, "static/pgp.txt")
+	})
 	methods := map[string]jsonrpc.MethodParams{
 		"ProxyTopup": m(s, ProxyTopup, api.ProxyTopupIn{}),
 		"ProxyUsage": m(s, ProxyUsage, api.ProxyUsageIn{}),
@@ -184,16 +188,21 @@ func m[Params, Result any](s *Server, method func(ctx context.Context, s *Server
 	return jsonrpc.MethodParams{Method: m, Params: paramsTmpl}
 }
 
-func mustRenderMarkdown(src []byte) template.HTML {
-	md := goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithParserOptions(parser.WithAutoHeadingID()),
-	)
-	var buf bytes.Buffer
-	if err := md.Convert(src, &buf); err != nil {
-		panic(fmt.Sprintf("%+v", err))
+var markdown = goldmark.New(
+	goldmark.WithExtensions(extension.GFM),
+	goldmark.WithParserOptions(parser.WithAutoHeadingID()),
+)
+
+func renderMarkdown(tmpl *texttemplate.Template, data any) (template.HTML, error) {
+	var src bytes.Buffer
+	if err := tmpl.Execute(&src, data); err != nil {
+		return "", errors.Wrap(err, "")
 	}
-	return template.HTML(buf.String())
+	var buf bytes.Buffer
+	if err := markdown.Convert(src.Bytes(), &buf); err != nil {
+		return "", errors.Wrap(err, "")
+	}
+	return template.HTML(buf.String()), nil
 }
 
 func openDB(ctx context.Context, sqliteURI string) (*sql.DB, error) {
@@ -216,6 +225,19 @@ func openDB(ctx context.Context, sqliteURI string) (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+func getScheme(host string) string {
+	hostname, _, err := net.SplitHostPort(host)
+	if err != nil {
+		hostname = host
+	}
+
+	scheme := "https"
+	if strings.HasSuffix(hostname, ".onion") {
+		scheme = "http"
+	}
+	return scheme
 }
 
 //go:embed tmpl/navbar.html

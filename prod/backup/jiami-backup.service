@@ -1,0 +1,12 @@
+# Jiami database backup service
+#
+# Install:
+# Set AWS CLI.
+# Copy backup.sh to ~/var/jiami/backup.sh.
+#
+# Variables:
+# REMOTE_FOLDER
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh %h/var/jiami/backup.sh REMOTE_FOLDER

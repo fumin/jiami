@@ -7,9 +7,6 @@
 # WALLET_FILE
 # PASSWORD_FILE
 
-[Unit]
-Description=Monero wallet RPC for jiami
-
 [Service]
 # host:port of the Monero node.
 Environment=NODE=MONERO_NODE
